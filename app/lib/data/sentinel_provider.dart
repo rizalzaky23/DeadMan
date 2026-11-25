@@ -276,11 +276,11 @@ class SentinelController extends Notifier<SentinelState> {
         sparklinePoints: state.snapshot.sparklinePoints,
         dailyStability: state.snapshot.dailyStability,
       );
-      await db.saveSnapshot(updated);
       state = state.copyWith(
         snapshot: updated,
         liveDowntimeSec: outageStartOffsetSec,
       );
+      await db.saveSnapshot(updated);
     } else {
       final recovered = state.snapshot.incidents.map((i) {
         if (i.id == 'inc_sim_live') {
@@ -318,12 +318,12 @@ class SentinelController extends Notifier<SentinelState> {
         sparklinePoints: state.snapshot.sparklinePoints,
         dailyStability: state.snapshot.dailyStability,
       );
-      await db.saveSnapshot(updated);
       state = state.copyWith(
         snapshot: updated,
         liveDowntimeSec: 0,
         watchdogCountdownSec: 15,
       );
+      await db.saveSnapshot(updated);
     }
   }
 

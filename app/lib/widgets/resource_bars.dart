@@ -25,15 +25,19 @@ class ResourceUsageCard extends StatelessWidget {
         children: [
           Row(
             children: [
-              const Text(
-                'Resource Usage',
-                style: TextStyle(
-                  fontSize: 15,
-                  fontWeight: FontWeight.w600,
-                  color: AppTheme.textPrimary,
+              const Expanded(
+                child: Text(
+                  'Resource Usage',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
+                    color: AppTheme.textPrimary,
+                  ),
                 ),
               ),
-              const Spacer(),
+              const SizedBox(width: 8),
               Text(
                 efiCritical ? 'EFI > 90%' : 'Healthy',
                 style: AppTheme.tabularStyle(
