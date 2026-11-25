@@ -1,0 +1,35 @@
+# OS & IDE
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# Secrets & Env
+.env
+.env.*
+*.pem
+*.key
+google-services.json
+GoogleService-Info.plist
+
+# Go Agent
+agent/sentinel-agent
+agent/*.exe
+*.out
+
+# Cloudflare Workers
+cloud/node_modules/
+cloud/.wrangler/
+cloud/dist/
+
+# Flutter
+app/.dart_tool/
+app/.flutter-plugins
+app/.flutter-plugins-dependencies
+app/.packages
+app/build/
+app/android/.gradle/
+app/android/local.properties
+app/android/app/debug/
+app/android/app/release/
+app/android/app/profile/
