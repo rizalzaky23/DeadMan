@@ -1,0 +1,15 @@
+[Unit]
+Description=SentinelNode Telemetry Heartbeat Agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/sentinel/agent.env
+ExecStart=/usr/local/bin/sentinel-agent
+Restart=always
+RestartSec=5
+MemoryMax=32M
+
+[Install]
+WantedBy=multi-user.target

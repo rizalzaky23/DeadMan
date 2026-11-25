@@ -1,0 +1,12 @@
+[Unit]
+Description=SentinelNode Boot Post-Mortem Analyzer
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sentinel/agent.env
+ExecStart=/usr/local/bin/sentinel-agent --post-mortem
+
+[Install]
+WantedBy=multi-user.target
