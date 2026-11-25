@@ -1,0 +1,57 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:sentinel_node/data/local_db.dart';
+import 'package:sentinel_node/data/models.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+void main() {
+  setUpAll(() {
+    sqfliteFfiInit();
+    databaseFactory = databaseFactoryFfi;
+  });
+
+  test('LocalDb seeds offline-first defaults and persists node/incident updates', () async {
+    final db = LocalDb(overridePath: inMemoryDatabasePath);
+
+    final initial = await db.loadCachedSnapshot('dell-inspiron-01');
+    expect(initial.nodeStatus.hostname, 'Dell Inspiron Server');
+    expect(initial.nodeStatus.efivarsPercent, 96.0);
+    expect(initial.incidents, isNotEmpty);
+
+    final offlineIncident = IncidentRecord(
+      id: 'inc_test_offline',
+      nodeId: 'dell-inspiron-01',
+      startedAt: 1795623000000,
+      suspectedCause: 'SUSPECTED_POWER_LOSS',
+      lastTempC: 41.0,
+      lastRamPercent: 25.0,
+      lastAcOnline: false,
+      evidenceLogs: const [
+        'systemd-journald: system.journal corrupted or uncleanly shut down',
+        'upower: battery-missing',
+      ],
+      isResolved: false,
+    );
+
+    final updated = DashboardSnapshot(
+      nodeStatus: initial.nodeStatus.copyWith(
+        status: 'OFFLINE',
+        acOnline: false,
+        activeIncidentId: offlineIncident.id,
+      ),
+      activeIncident: offlineIncident,
+      incidents: [offlineIncident, ...initial.incidents],
+      sparklinePoints: initial.sparklinePoints,
+      dailyStability: initial.dailyStability,
+    );
+
+    await db.saveSnapshot(updated);
+    final reloaded = await db.loadCachedSnapshot('dell-inspiron-01');
+
+    expect(reloaded.nodeStatus.isOffline, isTrue);
+    expect(reloaded.activeIncident?.id, 'inc_test_offline');
+    expect(reloaded.activeIncident?.evidenceLogs.length, 2);
+    expect(reloaded.sparklinePoints.length, initial.sparklinePoints.length);
+
+    await db.close();
+  });
+}
