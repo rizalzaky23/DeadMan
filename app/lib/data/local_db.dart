@@ -110,7 +110,7 @@ class LocalDb {
       where: 'node_id = ?',
       whereArgs: [nodeId],
       orderBy: 'recorded_at DESC',
-      limit: 60,
+      limit: 240,
     );
     final sparkline = sparkRows.map(TelemetryPoint.fromMap).toList().reversed.toList();
 
@@ -260,9 +260,25 @@ class LocalDb {
         );
         final confirmed = data['confirmed_cause']?.toString();
         if (incidentId != null && incidentId.isNotEmpty && confirmed != null) {
+          final rows = await txn.query(
+            'incidents',
+            columns: ['started_at'],
+            where: 'id = ?',
+            whereArgs: [incidentId],
+            limit: 1,
+          );
+          final incStart = rows.isNotEmpty ? (rows.first['started_at'] as num?)?.toInt() : null;
+          final durationSec = incStart != null
+              ? ((nowMs - incStart) / 1000).floor().clamp(0, 99999999)
+              : null;
           await txn.update(
             'incidents',
-            {'ended_at': nowMs, 'confirmed_cause': confirmed, 'is_resolved': 1},
+            {
+              'ended_at': nowMs,
+              'duration_sec': ?durationSec,
+              'confirmed_cause': confirmed,
+              'is_resolved': 1,
+            },
             where: 'id = ?',
             whereArgs: [incidentId],
           );

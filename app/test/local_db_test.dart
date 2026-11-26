@@ -62,6 +62,36 @@ void main() {
     final afterFcm = await db.loadCachedSnapshot('dell-inspiron-01');
     expect(afterFcm.nodeStatus.isOffline, isFalse);
     expect(afterFcm.incidents.first.confirmedCause, 'HARD_POWER_LOSS');
+    expect(afterFcm.incidents.first.durationSec, isNotNull);
+
+    // Sparkline cache preserves full 1-hour window (>60 up to 240 points).
+    final manyPoints = List.generate(
+      120,
+      (i) => TelemetryPoint(
+        nodeId: 'dell-inspiron-01',
+        recordedAt: 1795623000000 + i * 15000,
+        cpuPercent: 5.0,
+        tempCpuC: 40.0,
+        latencyMs: 25,
+      ),
+    );
+    await db.saveSnapshot(DashboardSnapshot(
+      nodeStatus: afterFcm.nodeStatus,
+      activeIncident: null,
+      incidents: afterFcm.incidents,
+      sparklinePoints: manyPoints,
+      dailyStability: afterFcm.dailyStability,
+    ));
+    final withFullHour = await db.loadCachedSnapshot('dell-inspiron-01');
+    expect(withFullHour.sparklinePoints.length, 120);
+
+    // API returning node_status: null for a new node must not show dell-inspiron-01 dummy data.
+    final emptyApi = DashboardSnapshot.fromApiJson(
+      {'node_status': null, 'recent_incidents': [], 'sparkline_points': [], 'daily_stability': []},
+      fallbackNodeId: 'brand-new-node',
+    );
+    expect(emptyApi.nodeStatus.nodeId, 'brand-new-node');
+    expect(emptyApi.nodeStatus.tempCpuC, 0);
 
     // Requesting a different nodeId must not return dell-inspiron-01 dummy data.
     final other = await db.loadCachedSnapshot('custom-node-02');

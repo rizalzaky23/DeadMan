@@ -309,8 +309,19 @@ class SentinelController extends Notifier<SentinelState> {
             nodeId: state.nodeId,
           );
       await ref.read(localDbProvider).saveSnapshot(res.snapshot);
+      // Keep paginated incidents already cached in SQLite so 15s auto-sync does not truncate to 5.
+      final merged = await ref.read(localDbProvider).loadCachedSnapshot(state.nodeId);
+      final mergedSnapshot = DashboardSnapshot(
+        nodeStatus: res.snapshot.nodeStatus,
+        activeIncident: res.snapshot.activeIncident,
+        incidents: merged.incidents.length > res.snapshot.incidents.length
+            ? merged.incidents
+            : res.snapshot.incidents,
+        sparklinePoints: res.snapshot.sparklinePoints,
+        dailyStability: res.snapshot.dailyStability,
+      );
       state = state.copyWith(
-        snapshot: res.snapshot,
+        snapshot: mergedSnapshot,
         isSyncing: false,
         watchdogCountdownSec: 15,
         lastLatencyMs: res.latencyMs,

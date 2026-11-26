@@ -297,11 +297,13 @@ class DashboardSnapshot {
     required this.dailyStability,
   });
 
-  factory DashboardSnapshot.fromApiJson(Map<String, dynamic> json) {
+  factory DashboardSnapshot.fromApiJson(
+    Map<String, dynamic> json, {
+    String fallbackNodeId = 'dell-inspiron-01',
+  }) {
+    final fallback = DashboardSnapshot.seededDefault(nodeId: fallbackNodeId);
     final nodeMap = json['node_status'] as Map<String, dynamic>?;
-    final node = nodeMap != null
-        ? NodeStatus.fromMap(nodeMap)
-        : DashboardSnapshot.seededDefault().nodeStatus;
+    final node = nodeMap != null ? NodeStatus.fromMap(nodeMap) : fallback.nodeStatus;
 
     final activeMap = json['active_incident'] as Map<String, dynamic>?;
     final activeInc = activeMap != null ? IncidentRecord.fromMap(activeMap) : null;
@@ -329,9 +331,7 @@ class DashboardSnapshot {
       activeIncident: activeInc,
       incidents: incidents,
       sparklinePoints: sparkPoints,
-      dailyStability: daily.isNotEmpty
-          ? daily
-          : DashboardSnapshot.seededDefault().dailyStability,
+      dailyStability: daily.isNotEmpty ? daily : fallback.dailyStability,
     );
   }
 

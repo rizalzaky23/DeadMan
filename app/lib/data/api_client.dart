@@ -35,7 +35,7 @@ class SentinelApiClient {
 
     final decoded = jsonDecode(resp.body) as Map<String, dynamic>;
     return (
-      snapshot: DashboardSnapshot.fromApiJson(decoded),
+      snapshot: DashboardSnapshot.fromApiJson(decoded, fallbackNodeId: nodeId),
       latencyMs: sw.elapsedMilliseconds,
     );
   }
