@@ -182,7 +182,12 @@ async function handleHeartbeat(request: Request, env: Env): Promise<Response> {
       await notifyDevices(env, {
         title: `RECOVERED: ${hostname}`,
         body: `Server stayed online; network/tunnel dropped for ${downtimeSec}s.`,
-        data: { node_id: nodeId, status: 'ONLINE', confirmed_cause: 'NETWORK_OR_TUNNEL_DROP' },
+        data: {
+          node_id: nodeId,
+          status: 'ONLINE',
+          incident_id: activeIncidentId,
+          confirmed_cause: 'NETWORK_OR_TUNNEL_DROP',
+        },
       });
       activeIncidentId = null;
     }
