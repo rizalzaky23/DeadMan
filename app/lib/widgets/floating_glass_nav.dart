@@ -16,7 +16,7 @@ class FloatingGlassNavBar extends StatelessWidget {
   static const _items = [
     (icon: Icons.home_rounded, label: 'Dashboard'),
     (icon: Icons.receipt_long_rounded, label: 'Incidents'),
-    (icon: Icons.memory_rounded, label: 'Hardware'),
+    (icon: Icons.view_in_ar_rounded, label: 'Docker'),
     (icon: Icons.terminal_rounded, label: 'Terminal'),
     (icon: Icons.settings_rounded, label: 'Settings'),
   ];

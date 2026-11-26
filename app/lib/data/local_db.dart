@@ -15,7 +15,7 @@ class LocalDb {
     final dbPath = overridePath ?? p.join(await getDatabasesPath(), 'sentinel_node.db');
     _db = await openDatabase(
       dbPath,
-      version: 2,
+      version: 3,
       onCreate: (db, version) async {
         await db.execute('''
           CREATE TABLE node_status (
@@ -35,7 +35,8 @@ class LocalDb {
             ac_online INTEGER NOT NULL,
             battery_present INTEGER NOT NULL,
             active_incident_id TEXT,
-            power_off_retract_count INTEGER DEFAULT 0
+            power_off_retract_count INTEGER DEFAULT 0,
+            containers_json TEXT DEFAULT '[]'
           )
         ''');
 
@@ -71,6 +72,11 @@ class LocalDb {
         if (oldVersion < 2) {
           await db.execute(
             'ALTER TABLE node_status ADD COLUMN power_off_retract_count INTEGER DEFAULT 0',
+          );
+        }
+        if (oldVersion < 3) {
+          await db.execute(
+            "ALTER TABLE node_status ADD COLUMN containers_json TEXT DEFAULT '[]'",
           );
         }
       },

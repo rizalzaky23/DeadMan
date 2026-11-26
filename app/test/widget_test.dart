@@ -95,5 +95,9 @@ void main() {
     expect(find.text('Server Terminal'), findsOneWidget);
     expect(find.text('~'), findsOneWidget);
     expect(find.text('uptime'), findsOneWidget);
+
+    await tester.tap(find.bySemanticsLabel('Docker'));
+    await tester.pump(const Duration(milliseconds: 150));
+    expect(find.text('Docker Containers'), findsOneWidget);
   });
 }

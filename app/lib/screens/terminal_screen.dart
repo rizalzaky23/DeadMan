@@ -50,13 +50,14 @@ class TerminalScreen extends ConsumerStatefulWidget {
 
 class _TerminalScreenState extends ConsumerState<TerminalScreen> {
   static const _quickCommands = [
-    'uptime',
-    'free -h',
-    'df -h /',
-    'ls -la',
-    'docker ps --format "table {{.Names}}\\t{{.Status}}"',
-    'journalctl -n 15 --no-pager',
+    (label: 'uptime', cmd: 'uptime'),
+    (label: 'free -h', cmd: 'free -h'),
+    (label: 'df -h', cmd: 'df -h /'),
+    (label: 'ls -la', cmd: 'ls -la'),
+    (label: 'docker ps', cmd: 'docker ps -a --format "table {{.Names}}\\t{{.Status}}"'),
+    (label: 'logs', cmd: 'journalctl -n 15 --no-pager'),
   ];
+  static final _ansiRe = RegExp(r'\x1B\[[0-9;?]*[a-zA-Z]|\x1B\([A-Z0-9]|\x1B\][^\x07\x1B]*(\x07|\x1B\\)');
 
   final _inputCtrl = TextEditingController();
   final _scrollCtrl = ScrollController();
@@ -153,7 +154,7 @@ class _TerminalScreenState extends ConsumerState<TerminalScreen> {
             cwd: newCwd,
             status: (result!['status'] as String?) ?? 'DONE',
             exitCode: (result['exit_code'] as num?)?.toInt() ?? 0,
-            output: (result['output'] as String?) ?? '',
+            output: ((result['output'] as String?) ?? '').replaceAll(_ansiRe, ''),
           );
           _isRunning = false;
         });
@@ -246,20 +247,24 @@ class _TerminalScreenState extends ConsumerState<TerminalScreen> {
           ),
           const SizedBox(height: 10),
           SizedBox(
-            height: 32,
+            height: 36,
             child: ListView.separated(
               scrollDirection: Axis.horizontal,
               itemCount: _quickCommands.length,
               separatorBuilder: (_, _) => const SizedBox(width: 8),
               itemBuilder: (context, i) {
                 final q = _quickCommands[i];
-                final label = q.length > 18 ? q.split(' ').take(2).join(' ') : q;
                 return ActionChip(
-                  label: Text(label, style: AppTheme.monoStyle(fontSize: 11, color: AppTheme.textPrimary)),
+                  label: Text(
+                    q.label,
+                    style: AppTheme.monoStyle(fontSize: 11, color: AppTheme.textPrimary),
+                  ),
+                  visualDensity: VisualDensity.compact,
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   backgroundColor: AppTheme.cardSurface.withValues(alpha: 0.85),
                   side: const BorderSide(color: AppTheme.cardBorder),
-                  padding: const EdgeInsets.symmetric(horizontal: 6),
-                  onPressed: _isRunning ? null : () => _runCommand(q),
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                  onPressed: _isRunning ? null : () => _runCommand(q.cmd),
                 );
               },
             ),

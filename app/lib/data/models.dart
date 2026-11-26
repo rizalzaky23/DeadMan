@@ -1,5 +1,45 @@
 import 'dart:convert';
 
+class DockerContainer {
+  final String id;
+  final String name;
+  final String image;
+  final String state; // running | exited | restarting | paused
+  final String status;
+  final String ports;
+
+  const DockerContainer({
+    required this.id,
+    required this.name,
+    required this.image,
+    required this.state,
+    required this.status,
+    this.ports = '',
+  });
+
+  bool get isRunning => state.toLowerCase() == 'running';
+
+  factory DockerContainer.fromMap(Map<String, dynamic> map) {
+    return DockerContainer(
+      id: map['id']?.toString() ?? '',
+      name: map['name']?.toString() ?? '',
+      image: map['image']?.toString() ?? '',
+      state: (map['state']?.toString() ?? 'unknown').toLowerCase(),
+      status: map['status']?.toString() ?? '',
+      ports: map['ports']?.toString() ?? '',
+    );
+  }
+
+  Map<String, dynamic> toMap() => {
+        'id': id,
+        'name': name,
+        'image': image,
+        'state': state,
+        'status': status,
+        'ports': ports,
+      };
+}
+
 class NodeStatus {
   final String nodeId;
   final String hostname;
@@ -18,6 +58,7 @@ class NodeStatus {
   final bool batteryPresent;
   final String? activeIncidentId;
   final int? powerOffRetractCount;
+  final List<DockerContainer> containers;
 
   const NodeStatus({
     required this.nodeId,
@@ -37,6 +78,7 @@ class NodeStatus {
     required this.batteryPresent,
     this.activeIncidentId,
     this.powerOffRetractCount,
+    this.containers = const [],
   });
 
   bool get isOffline => status.toUpperCase() == 'OFFLINE';
@@ -58,6 +100,7 @@ class NodeStatus {
     String? activeIncidentId,
     bool clearActiveIncident = false,
     int? powerOffRetractCount,
+    List<DockerContainer>? containers,
   }) {
     return NodeStatus(
       nodeId: nodeId,
@@ -77,10 +120,30 @@ class NodeStatus {
       batteryPresent: batteryPresent ?? this.batteryPresent,
       activeIncidentId: clearActiveIncident ? null : (activeIncidentId ?? this.activeIncidentId),
       powerOffRetractCount: powerOffRetractCount ?? this.powerOffRetractCount,
+      containers: containers ?? this.containers,
     );
   }
 
   factory NodeStatus.fromMap(Map<String, dynamic> map) {
+    final rawContainers = map['containers_json'] ?? map['containers'];
+    List<DockerContainer> parsedContainers = const [];
+    if (rawContainers is String && rawContainers.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(rawContainers);
+        if (decoded is List) {
+          parsedContainers = decoded
+              .whereType<Map<String, dynamic>>()
+              .map(DockerContainer.fromMap)
+              .toList();
+        }
+      } catch (_) {}
+    } else if (rawContainers is List) {
+      parsedContainers = rawContainers
+          .whereType<Map<String, dynamic>>()
+          .map(DockerContainer.fromMap)
+          .toList();
+    }
+
     return NodeStatus(
       nodeId: map['node_id'] as String? ?? 'dell-inspiron-01',
       hostname: map['hostname'] as String? ?? 'Dell Inspiron Server',
@@ -99,6 +162,7 @@ class NodeStatus {
       batteryPresent: (map['battery_present'] == 1 || map['battery_present'] == true),
       activeIncidentId: map['active_incident_id'] as String?,
       powerOffRetractCount: (map['power_off_retract_count'] as num?)?.toInt(),
+      containers: parsedContainers,
     );
   }
 
@@ -121,6 +185,7 @@ class NodeStatus {
       'battery_present': batteryPresent ? 1 : 0,
       'active_incident_id': activeIncidentId,
       'power_off_retract_count': powerOffRetractCount ?? 0,
+      'containers_json': jsonEncode(containers.map((c) => c.toMap()).toList()),
     };
   }
 }
