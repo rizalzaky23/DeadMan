@@ -43,6 +43,7 @@ interface NodeStatusRow {
   battery_present: number;
   active_incident_id: string | null;
   power_off_retract_count?: number;
+  containers_json?: string;
 }
 
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
@@ -241,12 +242,16 @@ async function handleHeartbeat(request: Request, env: Env): Promise<Response> {
     }
   }
 
+  const containersJson = Array.isArray(body.containers)
+    ? JSON.stringify(body.containers.slice(0, 64))
+    : (existing?.containers_json ?? '[]');
+
   await env.DB.prepare(
     `INSERT INTO node_status (
         node_id, hostname, status, last_heartbeat_at, uptime_sec, cpu_percent, load_avg_1m,
         ram_percent, disk_root_percent, efivars_percent, temp_cpu_c, temp_ssd_c, temp_gpu_c,
-        ac_online, battery_present, active_incident_id
-     ) VALUES (?, ?, 'ONLINE', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ac_online, battery_present, active_incident_id, containers_json
+     ) VALUES (?, ?, 'ONLINE', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(node_id) DO UPDATE SET
         hostname = excluded.hostname,
         status = 'ONLINE',
@@ -262,7 +267,8 @@ async function handleHeartbeat(request: Request, env: Env): Promise<Response> {
         temp_gpu_c = excluded.temp_gpu_c,
         ac_online = excluded.ac_online,
         battery_present = excluded.battery_present,
-        active_incident_id = excluded.active_incident_id`,
+        active_incident_id = excluded.active_incident_id,
+        containers_json = excluded.containers_json`,
   )
     .bind(
       nodeId,
@@ -280,6 +286,7 @@ async function handleHeartbeat(request: Request, env: Env): Promise<Response> {
       body.ac_online ? 1 : 0,
       body.battery_present ? 1 : 0,
       activeIncidentId,
+      containersJson,
     )
     .run();
 
