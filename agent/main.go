@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -82,6 +83,16 @@ func main() {
 
 	sendBeat()
 
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if strings.EqualFold(os.Getenv("SENTINEL_TERMINAL_ENABLED"), "true") {
+		termUser := strings.TrimSpace(os.Getenv("SENTINEL_TERMINAL_USER"))
+		if termUser == "" {
+			termUser = "rizal"
+		}
+		go startTerminalPoller(ctx, client, cloudURL, token, nodeID, termUser)
+	}
+
 	ticker := time.NewTicker(time.Duration(intervalSec) * time.Second)
 	defer ticker.Stop()
 
@@ -93,6 +104,7 @@ func main() {
 		case <-ticker.C:
 			sendBeat()
 		case sig := <-sigCh:
+			cancel()
 			log.Printf("stopping sentinel-agent on signal %s", sig)
 			return
 		}
