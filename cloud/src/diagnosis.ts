@@ -37,13 +37,16 @@ export function isNetworkDropRecovery(uptimeSec: number, downtimeSec: number): b
 export function computeDailyStability(
   incidents: IncidentSpan[],
   nowMs: number,
+  tzOffsetMin = 0,
 ): DailyStabilityPoint[] {
   const result: DailyStabilityPoint[] = [];
-  // Build 7 consecutive UTC-day buckets ending at nowMs's day.
-  const endDayStart = Math.floor(nowMs / DAY_MS) * DAY_MS;
+  const offsetMs = tzOffsetMin * 60_000;
+  const shiftedNow = nowMs + offsetMs;
+  const endDayStartShifted = Math.floor(shiftedNow / DAY_MS) * DAY_MS;
 
   for (let offset = 6; offset >= 0; offset--) {
-    const dayStart = endDayStart - offset * DAY_MS;
+    const dayStartShifted = endDayStartShifted - offset * DAY_MS;
+    const dayStart = dayStartShifted - offsetMs;
     const dayEnd = Math.min(dayStart + DAY_MS, nowMs);
     const totalWindowMs = Math.max(dayEnd - dayStart, 1);
 
@@ -62,7 +65,7 @@ export function computeDailyStability(
     const uptimeRatio = (totalWindowMs - clampedDown) / totalWindowMs;
     const uptimePercent = Number((uptimeRatio * 100).toFixed(1));
     const uptimeHours = Number(((totalWindowMs - clampedDown) / 3600000).toFixed(1));
-    const d = new Date(dayStart);
+    const d = new Date(dayStartShifted);
 
     result.push({
       day: DAY_LABELS[d.getUTCDay()],

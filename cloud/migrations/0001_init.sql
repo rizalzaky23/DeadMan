@@ -16,7 +16,8 @@ CREATE TABLE IF NOT EXISTS node_status (
     temp_gpu_c REAL NOT NULL,
     ac_online INTEGER NOT NULL,
     battery_present INTEGER NOT NULL,
-    active_incident_id TEXT
+    active_incident_id TEXT,
+    power_off_retract_count INTEGER DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS incidents (

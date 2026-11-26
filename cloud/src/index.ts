@@ -2,8 +2,8 @@ import {
   computeDailyStability,
   inferPreMortemCause,
   isNetworkDropRecovery,
-} from './diagnosis';
-import { sendFcmAlerts } from './fcm';
+} from './diagnosis.ts';
+import { sendFcmAlerts } from './fcm.ts';
 
 interface D1Database {
   prepare(query: string): D1PreparedStatement;
@@ -42,9 +42,11 @@ interface NodeStatusRow {
   ac_online: number;
   battery_present: number;
   active_incident_id: string | null;
+  power_off_retract_count?: number;
 }
 
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+const ONE_HOUR_MS = 60 * 60 * 1000;
 const HEARTBEAT_TIMEOUT_MS = 60_000;
 
 export default {
@@ -82,6 +84,10 @@ export default {
 
   async scheduled(_event: unknown, env: Env): Promise<void> {
     const now = Date.now();
+    await env.DB.prepare(`DELETE FROM telemetry_points WHERE recorded_at < ?`)
+      .bind(now - SEVEN_DAYS_MS)
+      .run();
+
     const staleBefore = now - HEARTBEAT_TIMEOUT_MS;
     const { results } = await env.DB.prepare(
       `SELECT * FROM node_status WHERE status = 'ONLINE' AND last_heartbeat_at < ?`,
@@ -91,7 +97,6 @@ export default {
 
     if (results.length === 0) return;
 
-    const tokens = await getDeviceTokens(env.DB);
     for (const node of results) {
       const incidentId = `inc_${crypto.randomUUID().slice(0, 8)}`;
       const suspected = inferPreMortemCause(node);
@@ -117,20 +122,17 @@ export default {
         .bind(incidentId, node.node_id)
         .run();
 
-      await sendFcmAlerts(
-        tokens,
-        {
-          title: `ALERT: ${node.hostname} OFFLINE`,
-          body: `Heartbeat lost. Suspected cause: ${suspected}`,
-          data: {
-            node_id: node.node_id,
-            status: 'OFFLINE',
-            incident_id: incidentId,
-            suspected_cause: suspected,
-          },
+      await notifyDevices(env, {
+        title: `ALERT: ${node.hostname} OFFLINE`,
+        body: `Heartbeat lost. Suspected cause: ${suspected}`,
+        data: {
+          node_id: node.node_id,
+          status: 'OFFLINE',
+          incident_id: incidentId,
+          suspected_cause: suspected,
+          started_at: String(node.last_heartbeat_at),
         },
-        fcmConfig(env),
-      );
+      });
     }
   },
 };
@@ -153,38 +155,58 @@ async function handleHeartbeat(request: Request, env: Env): Promise<Response> {
     .first<NodeStatusRow>();
 
   let activeIncidentId = existing?.active_incident_id ?? null;
+  const offlineStartedAt =
+    typeof body.offline_started_at === 'number' && body.offline_started_at > 0 && body.offline_started_at < now
+      ? Math.floor(body.offline_started_at)
+      : null;
 
   // If node recovered from OFFLINE without rebooting, classify as NETWORK_OR_TUNNEL_DROP.
   if (existing && existing.status === 'OFFLINE' && activeIncidentId) {
     const downtimeSec = Math.max(0, Math.floor((now - existing.last_heartbeat_at) / 1000));
     if (isNetworkDropRecovery(uptimeSec, downtimeSec)) {
+      const evidence = [
+        `uptime_sec=${uptimeSec}s exceeded downtime=${downtimeSec}s (no OS reboot occurred)`,
+      ];
+      if (offlineStartedAt !== null) {
+        evidence.push(`agent offline_buffer.json reconciled (started_at=${offlineStartedAt})`);
+      }
       await env.DB.prepare(
         `UPDATE incidents
          SET ended_at = ?, duration_sec = ?, confirmed_cause = 'NETWORK_OR_TUNNEL_DROP',
              evidence_logs = ?, is_resolved = 1
          WHERE id = ?`,
       )
-        .bind(
-          now,
-          downtimeSec,
-          JSON.stringify([
-            `uptime_sec=${uptimeSec}s exceeded downtime=${downtimeSec}s (no OS reboot occurred)`,
-          ]),
-          activeIncidentId,
-        )
+        .bind(now, downtimeSec, JSON.stringify(evidence), activeIncidentId)
         .run();
 
-      const tokens = await getDeviceTokens(env.DB);
-      await sendFcmAlerts(
-        tokens,
-        {
-          title: `RECOVERED: ${hostname}`,
-          body: `Server stayed online; network/tunnel dropped for ${downtimeSec}s.`,
-          data: { node_id: nodeId, status: 'ONLINE', confirmed_cause: 'NETWORK_OR_TUNNEL_DROP' },
-        },
-        fcmConfig(env),
-      );
+      await notifyDevices(env, {
+        title: `RECOVERED: ${hostname}`,
+        body: `Server stayed online; network/tunnel dropped for ${downtimeSec}s.`,
+        data: { node_id: nodeId, status: 'ONLINE', confirmed_cause: 'NETWORK_OR_TUNNEL_DROP' },
+      });
       activeIncidentId = null;
+    }
+  } else if (offlineStartedAt !== null) {
+    // Short local network drop (< 60s cron window) reported via agent offline_buffer.json (FR-AGT-03).
+    const durationSec = Math.max(1, Math.floor((now - offlineStartedAt) / 1000));
+    if (isNetworkDropRecovery(uptimeSec, durationSec)) {
+      const incidentId = `inc_${crypto.randomUUID().slice(0, 8)}`;
+      await env.DB.prepare(
+        `INSERT INTO incidents (id, node_id, started_at, ended_at, duration_sec, suspected_cause, confirmed_cause, evidence_logs, is_resolved)
+         VALUES (?, ?, ?, ?, ?, 'SUSPECTED_POWER_LOSS', 'NETWORK_OR_TUNNEL_DROP', ?, 1)`,
+      )
+        .bind(
+          incidentId,
+          nodeId,
+          offlineStartedAt,
+          now,
+          durationSec,
+          JSON.stringify([
+            `agent offline_buffer.json reconciled after ${durationSec}s network drop`,
+            `uptime_sec=${uptimeSec}s continuous without OS reboot`,
+          ]),
+        )
+        .run();
     }
   }
 
@@ -237,10 +259,6 @@ async function handleHeartbeat(request: Request, env: Env): Promise<Response> {
     .bind(nodeId, now, num(body.cpu_percent), num(body.temp_cpu_c), latencyMs)
     .run();
 
-  await env.DB.prepare(`DELETE FROM telemetry_points WHERE node_id = ? AND recorded_at < ?`)
-    .bind(nodeId, now - SEVEN_DAYS_MS)
-    .run();
-
   return jsonResponse({ status: 'ack', server_time: now });
 }
 
@@ -253,6 +271,10 @@ async function handlePostMortem(request: Request, env: Env): Promise<Response> {
   const nodeId = body.node_id;
   const bootTime = typeof body.boot_time === 'number' ? body.boot_time : Date.now();
   const evidence = Array.isArray(body.evidence_logs) ? body.evidence_logs : [];
+  const retractCount =
+    typeof body.power_off_retract_count === 'number' && body.power_off_retract_count >= 0
+      ? Math.floor(body.power_off_retract_count)
+      : null;
 
   const incident = await env.DB.prepare(
     `SELECT * FROM incidents WHERE node_id = ? AND is_resolved = 0 ORDER BY started_at DESC LIMIT 1`,
@@ -280,31 +302,35 @@ async function handlePostMortem(request: Request, env: Env): Promise<Response> {
       .run();
   }
 
-  await env.DB.prepare(`UPDATE node_status SET active_incident_id = NULL WHERE node_id = ?`)
-    .bind(nodeId)
-    .run();
+  if (retractCount !== null) {
+    await env.DB.prepare(
+      `UPDATE node_status SET active_incident_id = NULL, power_off_retract_count = ? WHERE node_id = ?`,
+    )
+      .bind(retractCount, nodeId)
+      .run();
+  } else {
+    await env.DB.prepare(`UPDATE node_status SET active_incident_id = NULL WHERE node_id = ?`)
+      .bind(nodeId)
+      .run();
+  }
 
-  const tokens = await getDeviceTokens(env.DB);
-  await sendFcmAlerts(
-    tokens,
-    {
-      title: `RECOVERED: ${nodeId}`,
-      body: `Post-mortem confirmed: ${body.confirmed_cause}`,
-      data: {
-        node_id: nodeId,
-        status: 'ONLINE',
-        incident_id: incidentId ?? '',
-        confirmed_cause: body.confirmed_cause,
-      },
+  await notifyDevices(env, {
+    title: `RECOVERED: ${nodeId}`,
+    body: `Post-mortem confirmed: ${body.confirmed_cause}`,
+    data: {
+      node_id: nodeId,
+      status: 'ONLINE',
+      incident_id: incidentId ?? '',
+      confirmed_cause: body.confirmed_cause,
     },
-    fcmConfig(env),
-  );
+  });
 
   return jsonResponse({ incident_id: incidentId, updated: true });
 }
 
 async function handleDashboard(url: URL, env: Env): Promise<Response> {
   const nodeId = url.searchParams.get('node_id') ?? 'dell-inspiron-01';
+  const tzOffsetMin = Number.parseInt(url.searchParams.get('tz_offset_min') ?? '0', 10) || 0;
   const now = Date.now();
 
   const node = await env.DB.prepare(`SELECT * FROM node_status WHERE node_id = ?`)
@@ -325,9 +351,9 @@ async function handleDashboard(url: URL, env: Env): Promise<Response> {
 
   const { results: sparklineDesc } = await env.DB.prepare(
     `SELECT id, node_id, recorded_at, cpu_percent, temp_cpu_c, latency_ms
-     FROM telemetry_points WHERE node_id = ? ORDER BY recorded_at DESC LIMIT 60`,
+     FROM telemetry_points WHERE node_id = ? AND recorded_at >= ? ORDER BY recorded_at DESC LIMIT 240`,
   )
-    .bind(nodeId)
+    .bind(nodeId, now - ONE_HOUR_MS)
     .all<Record<string, unknown>>();
 
   const activeIncident = node?.active_incident_id
@@ -339,7 +365,7 @@ async function handleDashboard(url: URL, env: Env): Promise<Response> {
     active_incident: activeIncident,
     recent_incidents: recentIncidents.slice(0, 5),
     sparkline_points: sparklineDesc.reverse(),
-    daily_stability: computeDailyStability(sevenDayIncidents, now),
+    daily_stability: computeDailyStability(sevenDayIncidents, now, tzOffsetMin),
   });
 }
 
@@ -385,10 +411,37 @@ function fcmConfig(env: Env) {
   };
 }
 
+async function notifyDevices(
+  env: Env,
+  alert: { title: string; body: string; data: Record<string, string> },
+): Promise<void> {
+  try {
+    const tokens = await getDeviceTokens(env.DB);
+    const { invalidTokens } = await sendFcmAlerts(tokens, alert, fcmConfig(env));
+    for (const stale of invalidTokens) {
+      await env.DB.prepare(`DELETE FROM device_tokens WHERE token = ?`).bind(stale).run();
+    }
+  } catch (err) {
+    console.error(`[FCM dispatch error] ${String(err)}`);
+  }
+}
+
 function isAuthorized(request: Request, expectedToken: string): boolean {
   if (!expectedToken) return false;
   const auth = request.headers.get('Authorization') ?? '';
-  return auth === `Bearer ${expectedToken}`;
+  const expected = `Bearer ${expectedToken}`;
+  const a = new TextEncoder().encode(auth);
+  const b = new TextEncoder().encode(expected);
+  if (a.byteLength !== b.byteLength) return false;
+  const subtle = crypto.subtle as SubtleCrypto & {
+    timingSafeEqual?: (x: BufferSource, y: BufferSource) => boolean;
+  };
+  if (typeof subtle.timingSafeEqual === 'function') {
+    return subtle.timingSafeEqual(a, b);
+  }
+  let diff = 0;
+  for (let i = 0; i < a.byteLength; i++) diff |= a[i] ^ b[i];
+  return diff === 0;
 }
 
 function num(value: unknown): number {

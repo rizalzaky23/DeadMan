@@ -5,6 +5,7 @@ import {
   inferPreMortemCause,
   isNetworkDropRecovery,
 } from '../src/diagnosis.ts';
+import worker from '../src/index.ts';
 
 test('inferPreMortemCause prioritizes thermal then OOM then power loss', () => {
   assert.equal(
@@ -41,4 +42,167 @@ test('computeDailyStability calculates 7-day uptime percentages accurately', () 
   assert.equal(stats[6].uptime_percent, 50);
   assert.equal(stats[6].uptime_hours, 6);
   assert.equal(stats[5].uptime_percent, 100);
+
+  // With UTC+7 (+420 min), 12:00 UTC is 19:00 WIB (19h elapsed).
+  const wibStats = computeDailyStability([], nowMs, 420);
+  assert.equal(wibStats[6].uptime_hours, 19);
+});
+
+test('worker auth, offline_buffer heartbeat, cron watchdog, and post-mortem reconciliation', async () => {
+  const nodes = new Map();
+  const incidents = new Map();
+  const telemetry = [];
+
+  const mockDb = {
+    prepare(sql) {
+      let args = [];
+      const stmt = {
+        bind(...v) {
+          args = v;
+          return stmt;
+        },
+        async first() {
+          if (sql.includes('FROM node_status WHERE node_id')) {
+            return nodes.get(args[0]) ?? null;
+          }
+          if (sql.includes('FROM incidents WHERE node_id = ? AND is_resolved = 0')) {
+            const list = [...incidents.values()]
+              .filter((i) => i.node_id === args[0] && i.is_resolved === 0)
+              .sort((a, b) => b.started_at - a.started_at);
+            return list[0] ?? null;
+          }
+          return null;
+        },
+        async all() {
+          if (sql.includes("FROM node_status WHERE status = 'ONLINE' AND last_heartbeat_at <")) {
+            return {
+              results: [...nodes.values()].filter(
+                (n) => n.status === 'ONLINE' && n.last_heartbeat_at < args[0],
+              ),
+            };
+          }
+          if (sql.includes('FROM device_tokens')) return { results: [] };
+          return { results: [] };
+        },
+        async run() {
+          if (sql.startsWith('INSERT INTO node_status')) {
+            nodes.set(args[0], {
+              node_id: args[0],
+              hostname: args[1],
+              status: 'ONLINE',
+              last_heartbeat_at: args[2],
+              uptime_sec: args[3],
+              cpu_percent: args[4],
+              load_avg_1m: args[5],
+              ram_percent: args[6],
+              disk_root_percent: args[7],
+              efivars_percent: args[8],
+              temp_cpu_c: args[9],
+              temp_ssd_c: args[10],
+              temp_gpu_c: args[11],
+              ac_online: args[12],
+              battery_present: args[13],
+              active_incident_id: args[14],
+              power_off_retract_count: nodes.get(args[0])?.power_off_retract_count ?? 0,
+            });
+          } else if (sql.startsWith('INSERT INTO telemetry_points')) {
+            telemetry.push({ node_id: args[0], recorded_at: args[1] });
+          } else if (sql.startsWith('INSERT INTO incidents')) {
+            if (sql.includes('NETWORK_OR_TUNNEL_DROP')) {
+              incidents.set(args[0], {
+                id: args[0],
+                node_id: args[1],
+                started_at: args[2],
+                ended_at: args[3],
+                duration_sec: args[4],
+                confirmed_cause: 'NETWORK_OR_TUNNEL_DROP',
+                is_resolved: 1,
+              });
+            } else {
+              incidents.set(args[0], {
+                id: args[0],
+                node_id: args[1],
+                started_at: args[2],
+                suspected_cause: args[3],
+                is_resolved: 0,
+              });
+            }
+          } else if (sql.includes("SET status = 'OFFLINE'")) {
+            const n = nodes.get(args[1]);
+            if (n) {
+              n.status = 'OFFLINE';
+              n.active_incident_id = args[0];
+            }
+          } else if (sql.includes('UPDATE incidents')) {
+            const inc = incidents.get(args[4]);
+            if (inc) {
+              inc.ended_at = args[0];
+              inc.duration_sec = args[1];
+              inc.confirmed_cause = args[2];
+              inc.evidence_logs = args[3];
+              inc.is_resolved = 1;
+            }
+          } else if (sql.includes('power_off_retract_count = ?')) {
+            const n = nodes.get(args[1]);
+            if (n) {
+              n.active_incident_id = null;
+              n.power_off_retract_count = args[0];
+            }
+          }
+          return {};
+        },
+      };
+      return stmt;
+    },
+  };
+
+  const env = { DB: mockDb, AGENT_TOKEN: 'secret-agent', CLIENT_TOKEN: 'secret-client' };
+
+  // 1. Unauthorized heartbeat rejected
+  const unauth = await worker.fetch(
+    new Request('https://example.com/api/heartbeat', { method: 'POST', body: '{}' }),
+    env,
+  );
+  assert.equal(unauth.status, 401);
+
+  // 2. Heartbeat with offline_started_at records NETWORK_OR_TUNNEL_DROP
+  const now = Date.now();
+  const hbResp = await worker.fetch(
+    new Request('https://example.com/api/heartbeat', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer secret-agent', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        node_id: 'dell-01',
+        uptime_sec: 5000,
+        offline_started_at: now - 30_000,
+      }),
+    }),
+    env,
+  );
+  assert.equal(hbResp.status, 200);
+  assert.equal([...incidents.values()].filter((i) => i.confirmed_cause === 'NETWORK_OR_TUNNEL_DROP').length, 1);
+
+  // 3. Stale node triggers Dead-Man's Switch cron -> OFFLINE
+  nodes.get('dell-01').last_heartbeat_at = now - 90_000;
+  await worker.scheduled({}, env);
+  assert.equal(nodes.get('dell-01').status, 'OFFLINE');
+
+  // 4. Post-mortem resolves active incident & stores power_off_retract_count
+  const pmResp = await worker.fetch(
+    new Request('https://example.com/api/incident/post-mortem', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer secret-agent', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        node_id: 'dell-01',
+        boot_time: Date.now(),
+        confirmed_cause: 'HARD_POWER_LOSS',
+        evidence_logs: ['system.journal corrupted'],
+        power_off_retract_count: 257,
+      }),
+    }),
+    env,
+  );
+  assert.equal(pmResp.status, 200);
+  assert.equal(nodes.get('dell-01').power_off_retract_count, 257);
+  assert.equal(nodes.get('dell-01').active_incident_id, null);
 });

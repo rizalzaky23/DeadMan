@@ -15,19 +15,20 @@ export async function sendFcmAlerts(
   tokens: string[],
   alert: FcmAlert,
   cfg: FcmConfig,
-): Promise<void> {
-  if (tokens.length === 0) return;
+): Promise<{ invalidTokens: string[] }> {
+  const invalidTokens: string[] = [];
+  if (tokens.length === 0) return { invalidTokens };
   if (!cfg.projectId || !cfg.clientEmail || !cfg.privateKey) {
     console.log(`[FCM skipped - unconfigured] ${alert.title}: ${alert.body}`);
-    return;
+    return { invalidTokens };
   }
 
   const accessToken = await createGoogleAccessToken(cfg.clientEmail, cfg.privateKey);
   const endpoint = `https://fcm.googleapis.com/v1/projects/${cfg.projectId}/messages:send`;
 
-  await Promise.allSettled(
-    tokens.map((token) =>
-      fetch(endpoint, {
+  const results = await Promise.allSettled(
+    tokens.map(async (token) => {
+      const resp = await fetch(endpoint, {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${accessToken}`,
@@ -50,9 +51,24 @@ export async function sendFcmAlerts(
             data: alert.data,
           },
         }),
-      }),
-    ),
+      });
+      if (!resp.ok) {
+        const text = await resp.text().catch(() => '');
+        if (resp.status === 404 || text.includes('UNREGISTERED')) {
+          invalidTokens.push(token);
+        } else {
+          console.error(`[FCM send failed] status=${resp.status} body=${text.slice(0, 200)}`);
+        }
+      }
+    }),
   );
+
+  for (const r of results) {
+    if (r.status === 'rejected') {
+      console.error(`[FCM network error] ${String(r.reason)}`);
+    }
+  }
+  return { invalidTokens };
 }
 
 async function createGoogleAccessToken(clientEmail: string, pemKey: string): Promise<string> {
@@ -90,7 +106,14 @@ async function createGoogleAccessToken(clientEmail: string, pemKey: string): Pro
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: `grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer&assertion=${encodeURIComponent(jwt)}`,
   });
-  const json = (await resp.json()) as { access_token: string };
+  if (!resp.ok) {
+    const errText = await resp.text().catch(() => '');
+    throw new Error(`Google OAuth failed (${resp.status}): ${errText.slice(0, 200)}`);
+  }
+  const json = (await resp.json()) as { access_token?: string };
+  if (!json.access_token) {
+    throw new Error('Google OAuth response missing access_token');
+  }
   return json.access_token;
 }
 
