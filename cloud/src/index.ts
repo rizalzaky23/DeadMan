@@ -48,6 +48,9 @@ interface NodeStatusRow {
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 const ONE_HOUR_MS = 60 * 60 * 1000;
 const HEARTBEAT_TIMEOUT_MS = 60_000;
+const TERMINAL_CMD_MAX_LEN = 512;
+const TERMINAL_OUTPUT_MAX_LEN = 32_768;
+const TERMINAL_EXPIRE_MS = 60_000;
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
@@ -79,12 +82,35 @@ export default {
       return handleRegisterDevice(request, env);
     }
 
+    if (request.method === 'POST' && path === '/api/terminal/exec') {
+      if (!isAuthorized(request, env.CLIENT_TOKEN)) return jsonResponse({ error: 'unauthorized' }, 401);
+      return handleTerminalExec(request, env);
+    }
+
+    if (request.method === 'GET' && path === '/api/terminal/command') {
+      if (!isAuthorized(request, env.CLIENT_TOKEN)) return jsonResponse({ error: 'unauthorized' }, 401);
+      return handleTerminalGetCommand(url, env);
+    }
+
+    if (request.method === 'GET' && path === '/api/terminal/poll') {
+      if (!isAuthorized(request, env.AGENT_TOKEN)) return jsonResponse({ error: 'unauthorized' }, 401);
+      return handleTerminalPoll(url, env);
+    }
+
+    if (request.method === 'POST' && path === '/api/terminal/result') {
+      if (!isAuthorized(request, env.AGENT_TOKEN)) return jsonResponse({ error: 'unauthorized' }, 401);
+      return handleTerminalResult(request, env);
+    }
+
     return jsonResponse({ error: 'not_found' }, 404);
   },
 
   async scheduled(_event: unknown, env: Env): Promise<void> {
     const now = Date.now();
     await env.DB.prepare(`DELETE FROM telemetry_points WHERE recorded_at < ?`)
+      .bind(now - SEVEN_DAYS_MS)
+      .run();
+    await env.DB.prepare(`DELETE FROM terminal_commands WHERE created_at < ?`)
       .bind(now - SEVEN_DAYS_MS)
       .run();
 
@@ -401,6 +427,124 @@ async function handleRegisterDevice(request: Request, env: Env): Promise<Respons
     .bind(body.token, Date.now())
     .run();
   return jsonResponse({ registered: true });
+}
+
+async function handleTerminalExec(request: Request, env: Env): Promise<Response> {
+  const body = (await request.json().catch(() => null)) as {
+    node_id?: string;
+    command?: string;
+  } | null;
+  if (!body || typeof body.node_id !== 'string' || typeof body.command !== 'string') {
+    return jsonResponse({ error: 'invalid_payload' }, 400);
+  }
+  const nodeId = body.node_id.trim();
+  const command = body.command.trim();
+  if (!nodeId || !command || command.length > TERMINAL_CMD_MAX_LEN || command.includes('\0')) {
+    return jsonResponse({ error: 'invalid_command' }, 400);
+  }
+
+  const now = Date.now();
+  // Expire stale pending commands so an offline server does not run old queued commands on boot.
+  await env.DB.prepare(
+    `UPDATE terminal_commands SET status = 'TIMEOUT', completed_at = ?
+     WHERE node_id = ? AND status = 'PENDING' AND created_at < ?`,
+  )
+    .bind(now, nodeId, now - TERMINAL_EXPIRE_MS)
+    .run();
+
+  const pendingCount = await env.DB.prepare(
+    `SELECT COUNT(*) as cnt FROM terminal_commands WHERE node_id = ? AND status IN ('PENDING', 'RUNNING')`,
+  )
+    .bind(nodeId)
+    .first<{ cnt: number }>();
+  if ((pendingCount?.cnt ?? 0) >= 5) {
+    return jsonResponse({ error: 'queue_full' }, 429);
+  }
+
+  const id = `cmd_${crypto.randomUUID().slice(0, 10)}`;
+  await env.DB.prepare(
+    `INSERT INTO terminal_commands (id, node_id, command, status, created_at)
+     VALUES (?, ?, ?, 'PENDING', ?)`,
+  )
+    .bind(id, nodeId, command, now)
+    .run();
+
+  return jsonResponse({ id, status: 'PENDING', created_at: now });
+}
+
+async function handleTerminalGetCommand(url: URL, env: Env): Promise<Response> {
+  const id = url.searchParams.get('id') ?? '';
+  if (!id) return jsonResponse({ error: 'missing_id' }, 400);
+
+  const row = await env.DB.prepare(`SELECT * FROM terminal_commands WHERE id = ?`)
+    .bind(id)
+    .first<Record<string, unknown>>();
+  if (!row) return jsonResponse({ error: 'not_found' }, 404);
+
+  return jsonResponse(row);
+}
+
+async function handleTerminalPoll(url: URL, env: Env): Promise<Response> {
+  const nodeId = url.searchParams.get('node_id') ?? '';
+  if (!nodeId) return jsonResponse({ error: 'missing_node_id' }, 400);
+
+  const now = Date.now();
+  await env.DB.prepare(
+    `UPDATE terminal_commands SET status = 'TIMEOUT', completed_at = ?
+     WHERE node_id = ? AND status = 'PENDING' AND created_at < ?`,
+  )
+    .bind(now, nodeId, now - TERMINAL_EXPIRE_MS)
+    .run();
+
+  const next = await env.DB.prepare(
+    `SELECT id, command FROM terminal_commands
+     WHERE node_id = ? AND status = 'PENDING' ORDER BY created_at ASC LIMIT 1`,
+  )
+    .bind(nodeId)
+    .first<{ id: string; command: string }>();
+
+  if (!next) return jsonResponse({ command: null });
+
+  await env.DB.prepare(`UPDATE terminal_commands SET status = 'RUNNING' WHERE id = ? AND status = 'PENDING'`)
+    .bind(next.id)
+    .run();
+
+  return jsonResponse({ command: next });
+}
+
+async function handleTerminalResult(request: Request, env: Env): Promise<Response> {
+  const body = (await request.json().catch(() => null)) as {
+    id?: string;
+    node_id?: string;
+    output?: string;
+    exit_code?: number;
+    cwd?: string;
+    status?: string;
+  } | null;
+  if (!body || typeof body.id !== 'string' || typeof body.node_id !== 'string') {
+    return jsonResponse({ error: 'invalid_payload' }, 400);
+  }
+
+  const allowedStatuses = new Set(['DONE', 'FAILED', 'TIMEOUT']);
+  const status = typeof body.status === 'string' && allowedStatuses.has(body.status) ? body.status : 'DONE';
+  const rawOutput = typeof body.output === 'string' ? body.output : '';
+  const output = rawOutput.length > TERMINAL_OUTPUT_MAX_LEN
+    ? `${rawOutput.slice(0, TERMINAL_OUTPUT_MAX_LEN)}\n...[truncated]`
+    : rawOutput;
+  const exitCode = typeof body.exit_code === 'number' && Number.isFinite(body.exit_code)
+    ? Math.floor(body.exit_code)
+    : 0;
+  const cwd = typeof body.cwd === 'string' ? body.cwd.slice(0, 256) : '';
+
+  await env.DB.prepare(
+    `UPDATE terminal_commands
+     SET status = ?, output = ?, exit_code = ?, cwd = ?, completed_at = ?
+     WHERE id = ? AND node_id = ?`,
+  )
+    .bind(status, output, exitCode, cwd, Date.now(), body.id, body.node_id)
+    .run();
+
+  return jsonResponse({ updated: true });
 }
 
 async function getDeviceTokens(db: D1Database): Promise<string[]> {

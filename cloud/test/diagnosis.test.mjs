@@ -206,3 +206,131 @@ test('worker auth, offline_buffer heartbeat, cron watchdog, and post-mortem reco
   assert.equal(nodes.get('dell-01').power_off_retract_count, 257);
   assert.equal(nodes.get('dell-01').active_incident_id, null);
 });
+
+test('terminal relay enforces auth, command validation, polling, and result persistence', async () => {
+  const cmds = new Map();
+  const mockDb = {
+    prepare(sql) {
+      let args = [];
+      const stmt = {
+        bind(...v) {
+          args = v;
+          return stmt;
+        },
+        async first() {
+          if (sql.includes('COUNT(*) as cnt FROM terminal_commands')) {
+            const cnt = [...cmds.values()].filter(
+              (c) => c.node_id === args[0] && (c.status === 'PENDING' || c.status === 'RUNNING'),
+            ).length;
+            return { cnt };
+          }
+          if (sql.includes('SELECT * FROM terminal_commands WHERE id = ?')) {
+            return cmds.get(args[0]) ?? null;
+          }
+          if (sql.includes("SELECT id, command FROM terminal_commands")) {
+            return [...cmds.values()].find((c) => c.node_id === args[0] && c.status === 'PENDING') ?? null;
+          }
+          return null;
+        },
+        async all() {
+          return { results: [] };
+        },
+        async run() {
+          if (sql.startsWith('INSERT INTO terminal_commands')) {
+            cmds.set(args[0], {
+              id: args[0],
+              node_id: args[1],
+              command: args[2],
+              status: 'PENDING',
+              created_at: args[3],
+            });
+          } else if (sql.includes("SET status = 'RUNNING'")) {
+            const c = cmds.get(args[0]);
+            if (c && c.status === 'PENDING') c.status = 'RUNNING';
+          } else if (sql.includes('SET status = ?, output = ?')) {
+            const c = cmds.get(args[5]);
+            if (c && c.node_id === args[6]) {
+              c.status = args[0];
+              c.output = args[1];
+              c.exit_code = args[2];
+              c.cwd = args[3];
+              c.completed_at = args[4];
+            }
+          }
+          return {};
+        },
+      };
+      return stmt;
+    },
+  };
+
+  const env = { DB: mockDb, AGENT_TOKEN: 'agent-tok', CLIENT_TOKEN: 'client-tok' };
+
+  // Client token cannot poll agent endpoint
+  const wrongRole = await worker.fetch(
+    new Request('https://example.com/api/terminal/poll?node_id=dell-01', {
+      headers: { Authorization: 'Bearer client-tok' },
+    }),
+    env,
+  );
+  assert.equal(wrongRole.status, 401);
+
+  // Null-byte command rejected
+  const badCmd = await worker.fetch(
+    new Request('https://example.com/api/terminal/exec', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer client-tok', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ node_id: 'dell-01', command: 'ls\0rm' }),
+    }),
+    env,
+  );
+  assert.equal(badCmd.status, 400);
+
+  // Enqueue -> Poll -> Result -> Fetch
+  const execResp = await worker.fetch(
+    new Request('https://example.com/api/terminal/exec', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer client-tok', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ node_id: 'dell-01', command: 'uptime' }),
+    }),
+    env,
+  );
+  assert.equal(execResp.status, 200);
+  const { id } = await execResp.json();
+
+  const pollResp = await worker.fetch(
+    new Request('https://example.com/api/terminal/poll?node_id=dell-01', {
+      headers: { Authorization: 'Bearer agent-tok' },
+    }),
+    env,
+  );
+  const polled = await pollResp.json();
+  assert.equal(polled.command.id, id);
+
+  const resResp = await worker.fetch(
+    new Request('https://example.com/api/terminal/result', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer agent-tok', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id,
+        node_id: 'dell-01',
+        output: 'up 14 hours',
+        exit_code: 0,
+        cwd: '/home/rizal',
+        status: 'DONE',
+      }),
+    }),
+    env,
+  );
+  assert.equal(resResp.status, 200);
+
+  const getResp = await worker.fetch(
+    new Request(`https://example.com/api/terminal/command?id=${id}`, {
+      headers: { Authorization: 'Bearer client-tok' },
+    }),
+    env,
+  );
+  const fetched = await getResp.json();
+  assert.equal(fetched.status, 'DONE');
+  assert.equal(fetched.output, 'up 14 hours');
+});
