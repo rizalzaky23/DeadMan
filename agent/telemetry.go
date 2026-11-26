@@ -12,23 +12,34 @@ import (
 	"time"
 )
 
+// DockerContainer represents a single Docker container's state on the host.
+type DockerContainer struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Image  string `json:"image"`
+	State  string `json:"state"`
+	Status string `json:"status"`
+	Ports  string `json:"ports"`
+}
+
 // TelemetryPayload matches POST /api/heartbeat in PRD Section 8.
 type TelemetryPayload struct {
-	NodeID           string  `json:"node_id"`
-	Hostname         string  `json:"hostname"`
-	Timestamp        int64   `json:"timestamp"`
-	UptimeSec        int64   `json:"uptime_sec"`
-	CPUPercent       float64 `json:"cpu_percent"`
-	LoadAvg1m        float64 `json:"load_avg_1m"`
-	RAMPercent       float64 `json:"ram_percent"`
-	DiskRootPercent  float64 `json:"disk_root_percent"`
-	EfivarsPercent   float64 `json:"efivars_percent"`
-	TempCPUC         float64 `json:"temp_cpu_c"`
-	TempSSDC         float64 `json:"temp_ssd_c"`
-	TempGPUC         float64 `json:"temp_gpu_c"`
-	ACOnline         bool    `json:"ac_online"`
-	BatteryPresent   bool    `json:"battery_present"`
-	OfflineStartedAt *int64  `json:"offline_started_at,omitempty"`
+	NodeID           string            `json:"node_id"`
+	Hostname         string            `json:"hostname"`
+	Timestamp        int64             `json:"timestamp"`
+	UptimeSec        int64             `json:"uptime_sec"`
+	CPUPercent       float64           `json:"cpu_percent"`
+	LoadAvg1m        float64           `json:"load_avg_1m"`
+	RAMPercent       float64           `json:"ram_percent"`
+	DiskRootPercent  float64           `json:"disk_root_percent"`
+	EfivarsPercent   float64           `json:"efivars_percent"`
+	TempCPUC         float64           `json:"temp_cpu_c"`
+	TempSSDC         float64           `json:"temp_ssd_c"`
+	TempGPUC         float64           `json:"temp_gpu_c"`
+	ACOnline         bool              `json:"ac_online"`
+	BatteryPresent   bool              `json:"battery_present"`
+	OfflineStartedAt *int64            `json:"offline_started_at,omitempty"`
+	Containers       []DockerContainer `json:"containers,omitempty"`
 }
 
 type cpuSample struct {
@@ -65,7 +76,54 @@ func (c *Collector) Collect(nodeID string) TelemetryPayload {
 		TempGPUC:        round1(tempGPU),
 		ACOnline:        acOnline,
 		BatteryPresent:  batteryPresent,
+		Containers:      readDockerContainers(),
 	}
+}
+
+func readDockerContainers() []DockerContainer {
+	if _, err := exec.LookPath("docker"); err != nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(
+		ctx,
+		"docker",
+		"ps",
+		"-a",
+		"--format",
+		"{{.ID}}\t{{.Names}}\t{{.Image}}\t{{.State}}\t{{.Status}}\t{{.Ports}}",
+	).Output()
+	if err != nil {
+		return nil
+	}
+	return parseDockerLines(string(out))
+}
+
+func parseDockerLines(raw string) []DockerContainer {
+	var list []DockerContainer
+	for _, line := range strings.Split(strings.TrimSpace(raw), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		parts := strings.Split(line, "\t")
+		if len(parts) < 5 {
+			continue
+		}
+		ports := ""
+		if len(parts) >= 6 {
+			ports = strings.TrimSpace(parts[5])
+		}
+		list = append(list, DockerContainer{
+			ID:     strings.TrimSpace(parts[0]),
+			Name:   strings.TrimSpace(parts[1]),
+			Image:  strings.TrimSpace(parts[2]),
+			State:  strings.ToLower(strings.TrimSpace(parts[3])),
+			Status: strings.TrimSpace(parts[4]),
+			Ports:  ports,
+		})
+	}
+	return list
 }
 
 func readUptimeSec() int64 {

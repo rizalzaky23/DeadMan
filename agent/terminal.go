@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"os/user"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -121,7 +122,8 @@ func (r *TerminalRunner) Execute(ctx context.Context, rawCmd string) (output str
 	cmd.Env = []string{
 		"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
 		"HOME=" + r.homeDir,
-		"TERM=xterm-256color",
+		"TERM=dumb",
+		"NO_COLOR=1",
 	}
 	if r.runUser != "" {
 		cmd.Env = append(cmd.Env, "USER="+r.runUser, "LOGNAME="+r.runUser)
@@ -133,9 +135,18 @@ func (r *TerminalRunner) Execute(ctx context.Context, rawCmd string) (output str
 			uid, errU := strconv.ParseUint(u.Uid, 10, 32)
 			gid, errG := strconv.ParseUint(u.Gid, 10, 32)
 			if errU == nil && errG == nil {
+				var gids []uint32
+				if rawGids, err := u.GroupIds(); err == nil {
+					for _, gs := range rawGids {
+						if parsed, err := strconv.ParseUint(gs, 10, 32); err == nil {
+							gids = append(gids, uint32(parsed))
+						}
+					}
+				}
 				sysAttr.Credential = &syscall.Credential{
-					Uid: uint32(uid),
-					Gid: uint32(gid),
+					Uid:    uint32(uid),
+					Gid:    uint32(gid),
+					Groups: gids,
 				}
 			}
 		}
@@ -167,6 +178,7 @@ func (r *TerminalRunner) Execute(ctx context.Context, rawCmd string) (output str
 
 	rawOut := buf.String()
 	cleanedOut, newCwd := extractCwdMarker(rawOut, marker, r.cwd)
+	cleanedOut = stripANSI(cleanedOut)
 	if newCwd != "" {
 		if st, err := os.Stat(newCwd); err == nil && st.IsDir() {
 			r.cwd = newCwd
@@ -189,6 +201,12 @@ func (r *TerminalRunner) Execute(ctx context.Context, rawCmd string) (output str
 	}
 
 	return cleanedOut, 0, r.cwd, "DONE"
+}
+
+var ansiEscapeRe = regexp.MustCompile(`\x1b\[[0-9;?]*[a-zA-Z]|\x1b\([A-Z0-9]|\x1b\][^\x07\x1b]*(\x07|\x1b\\)`)
+
+func stripANSI(s string) string {
+	return ansiEscapeRe.ReplaceAllString(s, "")
 }
 
 func extractCwdMarker(raw, marker, fallbackCwd string) (string, string) {

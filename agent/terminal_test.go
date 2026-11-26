@@ -42,3 +42,23 @@ func TestLimitedBufferCapsOutput(t *testing.T) {
 		t.Fatalf("expected truncated buffer, got %q", got)
 	}
 }
+
+func TestStripANSIAndParseDocker(t *testing.T) {
+	clean := stripANSI("\x1b[36mhello\x1b[39m\x1b(B\x1b[m world")
+	if clean != "hello world" {
+		t.Fatalf("expected clean string, got %q", clean)
+	}
+
+	raw := "abc123\tnginx-proxy\tnginx:alpine\tRunning\tUp 5 hours\t0.0.0.0:80->80/tcp\n" +
+		"def456\tpostgres-db\tpostgres:16\tExited\tExited (0) 2 hours ago\t"
+	containers := parseDockerLines(raw)
+	if len(containers) != 2 {
+		t.Fatalf("expected 2 containers, got %d", len(containers))
+	}
+	if containers[0].Name != "nginx-proxy" || containers[0].State != "running" {
+		t.Fatalf("unexpected container[0]: %+v", containers[0])
+	}
+	if containers[1].Name != "postgres-db" || containers[1].State != "exited" {
+		t.Fatalf("unexpected container[1]: %+v", containers[1])
+	}
+}
