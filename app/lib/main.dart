@@ -24,7 +24,7 @@ class SentinelNodeApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'SentinelNode',
+      title: 'DeadMan',
       debugShowCheckedModeBanner: false,
       theme: AppTheme.darkTheme,
       home: const HomeShell(),
