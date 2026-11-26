@@ -79,4 +79,21 @@ void main() {
     expect(find.text('Watchdog Hypothesis'), findsOneWidget);
     expect(find.text('Technical Evidence Logs'), findsOneWidget);
   });
+
+  testWidgets('Terminal tab renders Powerlevel10k prompt and quick command chips', (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(buildTestApp());
+    await tester.pump(const Duration(milliseconds: 200));
+
+    await tester.tap(find.bySemanticsLabel('Terminal'));
+    await tester.pump(const Duration(milliseconds: 150));
+
+    expect(find.text('Server Terminal'), findsOneWidget);
+    expect(find.text('~'), findsOneWidget);
+    expect(find.text('uptime'), findsOneWidget);
+  });
 }

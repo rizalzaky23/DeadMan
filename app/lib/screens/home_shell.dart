@@ -8,6 +8,7 @@ import 'dashboard_screen.dart';
 import 'hardware_screen.dart';
 import 'incidents_screen.dart';
 import 'settings_screen.dart';
+import 'terminal_screen.dart';
 
 class HomeShell extends ConsumerStatefulWidget {
   const HomeShell({super.key});
@@ -36,6 +37,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
                   DashboardScreen(),
                   IncidentsScreen(),
                   HardwareScreen(),
+                  TerminalScreen(),
                   SettingsScreen(),
                 ],
               ),

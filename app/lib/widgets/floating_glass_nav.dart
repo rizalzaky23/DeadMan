@@ -17,6 +17,7 @@ class FloatingGlassNavBar extends StatelessWidget {
     (icon: Icons.home_rounded, label: 'Dashboard'),
     (icon: Icons.receipt_long_rounded, label: 'Incidents'),
     (icon: Icons.memory_rounded, label: 'Hardware'),
+    (icon: Icons.terminal_rounded, label: 'Terminal'),
     (icon: Icons.settings_rounded, label: 'Settings'),
   ];
 
@@ -58,7 +59,7 @@ class FloatingGlassNavBar extends StatelessWidget {
                     child: Center(
                       child: AnimatedContainer(
                         duration: const Duration(milliseconds: 220),
-                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 10),
                         decoration: BoxDecoration(
                           borderRadius: BorderRadius.circular(18),
                           color: selected

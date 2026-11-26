@@ -89,4 +89,51 @@ class SentinelApiClient {
       throw Exception('HTTP ${resp.statusCode}: failed to register device token');
     }
   }
+
+  Future<String> enqueueTerminalCommand({
+    required String baseUrl,
+    required String token,
+    required String nodeId,
+    required String command,
+  }) async {
+    final normalized = baseUrl.trim().replaceAll(RegExp(r'/+$'), '');
+    final uri = Uri.parse('$normalized/api/terminal/exec');
+    final resp = await _client
+        .post(
+          uri,
+          headers: {
+            'Authorization': 'Bearer $token',
+            'Content-Type': 'application/json',
+          },
+          body: jsonEncode({'node_id': nodeId, 'command': command}),
+        )
+        .timeout(const Duration(seconds: 5));
+
+    if (resp.statusCode != 200) {
+      throw Exception('HTTP ${resp.statusCode}: failed to queue command');
+    }
+    final decoded = jsonDecode(resp.body) as Map<String, dynamic>;
+    return decoded['id'] as String;
+  }
+
+  Future<Map<String, dynamic>> fetchTerminalCommand({
+    required String baseUrl,
+    required String token,
+    required String commandId,
+  }) async {
+    final normalized = baseUrl.trim().replaceAll(RegExp(r'/+$'), '');
+    final uri = Uri.parse('$normalized/api/terminal/command?id=${Uri.encodeComponent(commandId)}');
+    final resp = await _client.get(
+      uri,
+      headers: {
+        'Authorization': 'Bearer $token',
+        'Accept': 'application/json',
+      },
+    ).timeout(const Duration(seconds: 5));
+
+    if (resp.statusCode != 200) {
+      throw Exception('HTTP ${resp.statusCode}: failed to read command result');
+    }
+    return jsonDecode(resp.body) as Map<String, dynamic>;
+  }
 }
