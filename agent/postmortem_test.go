@@ -50,6 +50,15 @@ func TestClassifyPostMortem(t *testing.T) {
 			batteryPresent: false,
 			wantCause:      "HARD_POWER_LOSS",
 		},
+		{
+			name:    "old shutdown behind two consecutive reboots is still hard power loss",
+			journal: "Started Journal Service.",
+			lastOut: "reboot   system boot  6.8.0 Wed Nov 26 08:00\n" +
+				"reboot   system boot  6.8.0 Tue Nov 25 13:39\n" +
+				"shutdown system down  6.8.0 Mon Nov 24 09:00",
+			batteryPresent: false,
+			wantCause:      "HARD_POWER_LOSS",
+		},
 	}
 
 	for _, tc := range tests {

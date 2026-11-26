@@ -64,13 +64,19 @@ func main() {
 
 	sendBeat := func() {
 		payload := collector.Collect(nodeID)
+		buf, _ := ReadOutage(bufferPath)
+		if buf != nil {
+			started := buf.StartedAt
+			payload.OfflineStartedAt = &started
+		}
 		if err := postJSON(client, cloudURL+"/api/heartbeat", token, payload); err != nil {
 			log.Printf("heartbeat failed: %v", err)
 			_ = RecordOutageStart(bufferPath, time.Now().UnixMilli())
 			return
 		}
-		if buf, _ := ReadAndClearOutage(bufferPath); buf != nil {
-			log.Printf("recovered from local network drop started_at=%d", buf.StartedAt)
+		if buf != nil {
+			_ = ClearOutage(bufferPath)
+			log.Printf("reconciled local network drop started_at=%d", buf.StartedAt)
 		}
 	}
 

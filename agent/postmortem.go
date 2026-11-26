@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -30,7 +31,6 @@ type OutageBuffer struct {
 func ClassifyPostMortem(journalPrev, lastOut, kernelPrev string, batteryPresent bool, retractCount int) (string, []string) {
 	jLower := strings.ToLower(journalPrev)
 	kLower := strings.ToLower(kernelPrev)
-	lLower := strings.ToLower(lastOut)
 
 	evidence := make([]string, 0, 6)
 
@@ -53,7 +53,7 @@ func ClassifyPostMortem(journalPrev, lastOut, kernelPrev string, batteryPresent 
 	}
 
 	hasUncleanJournal := strings.Contains(jLower, "uncleanly shut down") || strings.Contains(jLower, "corrupted")
-	hasGracefulShutdown := strings.Contains(lLower, "shutdown") && !hasUncleanJournal
+	hasGracefulShutdown := previousEventWasShutdown(lastOut) && !hasUncleanJournal
 
 	if hasGracefulShutdown {
 		evidence = append(evidence, extractMatchingLines(lastOut, []string{"shutdown", "reboot"}, 2)...)
@@ -89,10 +89,10 @@ func RunPostMortem(nodeID string) PostMortemPayload {
 	journalBoot := runCmd("journalctl", "-u", "systemd-journald", "-b", "0", "-n", "10", "--no-pager")
 	combinedJournal := journalBoot + "\n" + journalPrev
 
-	lastOut := runCmd("last", "-x", "-n", "5", "shutdown", "reboot")
+	lastOut := runCmd("last", "-x", "-n", "2", "shutdown", "reboot")
 	kernelPrev := runCmd("journalctl", "-k", "-b", "-1", "-n", "80", "--no-pager")
 	_, batteryPresent := readPowerSupply()
-	retractCount := readPowerOffRetractCount("/dev/sda")
+	retractCount := readPowerOffRetractCount(diskDevice())
 
 	cause, evidence := ClassifyPostMortem(combinedJournal, lastOut, kernelPrev, batteryPresent, retractCount)
 
@@ -103,6 +103,26 @@ func RunPostMortem(nodeID string) PostMortemPayload {
 		EvidenceLogs:         evidence,
 		PowerOffRetractCount: retractCount,
 	}
+}
+
+// previousEventWasShutdown inspects only the event immediately before the current boot
+// so older graceful shutdowns in wtmp history do not mask a recent hard power cut.
+func previousEventWasShutdown(lastOut string) bool {
+	var events []string
+	for _, line := range strings.Split(lastOut, "\n") {
+		trimmed := strings.ToLower(strings.TrimSpace(line))
+		if trimmed == "" || strings.HasPrefix(trimmed, "wtmp begins") {
+			continue
+		}
+		events = append(events, trimmed)
+	}
+	if len(events) == 0 {
+		return false
+	}
+	if strings.HasPrefix(events[0], "reboot") {
+		return len(events) >= 2 && strings.HasPrefix(events[1], "shutdown")
+	}
+	return strings.HasPrefix(events[0], "shutdown")
 }
 
 func readPowerOffRetractCount(device string) int {
@@ -123,7 +143,9 @@ func runCmd(name string, args ...string) string {
 	if _, err := exec.LookPath(name); err != nil {
 		return ""
 	}
-	out, err := exec.Command(name, args...).CombinedOutput()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, name, args...).CombinedOutput()
 	if err != nil && len(out) == 0 {
 		return ""
 	}
@@ -172,7 +194,7 @@ func RecordOutageStart(bufferPath string, startedAtMs int64) error {
 	return os.WriteFile(bufferPath, data, 0o600)
 }
 
-func ReadAndClearOutage(bufferPath string) (*OutageBuffer, error) {
+func ReadOutage(bufferPath string) (*OutageBuffer, error) {
 	raw, err := os.ReadFile(bufferPath)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -185,6 +207,21 @@ func ReadAndClearOutage(bufferPath string) (*OutageBuffer, error) {
 		_ = os.Remove(bufferPath)
 		return nil, err
 	}
-	_ = os.Remove(bufferPath)
 	return &buf, nil
+}
+
+func ClearOutage(bufferPath string) error {
+	if err := os.Remove(bufferPath); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
+func ReadAndClearOutage(bufferPath string) (*OutageBuffer, error) {
+	buf, err := ReadOutage(bufferPath)
+	if err != nil || buf == nil {
+		return buf, err
+	}
+	_ = ClearOutage(bufferPath)
+	return buf, nil
 }

@@ -1,7 +1,8 @@
 package main
 
 import (
-	"fmt"
+	"context"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,20 +14,21 @@ import (
 
 // TelemetryPayload matches POST /api/heartbeat in PRD Section 8.
 type TelemetryPayload struct {
-	NodeID          string  `json:"node_id"`
-	Hostname        string  `json:"hostname"`
-	Timestamp       int64   `json:"timestamp"`
-	UptimeSec       int64   `json:"uptime_sec"`
-	CPUPercent      float64 `json:"cpu_percent"`
-	LoadAvg1m       float64 `json:"load_avg_1m"`
-	RAMPercent      float64 `json:"ram_percent"`
-	DiskRootPercent float64 `json:"disk_root_percent"`
-	EfivarsPercent  float64 `json:"efivars_percent"`
-	TempCPUC        float64 `json:"temp_cpu_c"`
-	TempSSDC        float64 `json:"temp_ssd_c"`
-	TempGPUC        float64 `json:"temp_gpu_c"`
-	ACOnline        bool    `json:"ac_online"`
-	BatteryPresent  bool    `json:"battery_present"`
+	NodeID           string  `json:"node_id"`
+	Hostname         string  `json:"hostname"`
+	Timestamp        int64   `json:"timestamp"`
+	UptimeSec        int64   `json:"uptime_sec"`
+	CPUPercent       float64 `json:"cpu_percent"`
+	LoadAvg1m        float64 `json:"load_avg_1m"`
+	RAMPercent       float64 `json:"ram_percent"`
+	DiskRootPercent  float64 `json:"disk_root_percent"`
+	EfivarsPercent   float64 `json:"efivars_percent"`
+	TempCPUC         float64 `json:"temp_cpu_c"`
+	TempSSDC         float64 `json:"temp_ssd_c"`
+	TempGPUC         float64 `json:"temp_gpu_c"`
+	ACOnline         bool    `json:"ac_online"`
+	BatteryPresent   bool    `json:"battery_present"`
+	OfflineStartedAt *int64  `json:"offline_started_at,omitempty"`
 }
 
 type cpuSample struct {
@@ -150,7 +152,7 @@ func readRAMPercent() float64 {
 			availKB = parseMeminfoKB(line)
 		}
 	}
-	if totalKB == 0 {
+	if totalKB == 0 || availKB >= totalKB {
 		return 0
 	}
 	return (float64(totalKB-availKB) / float64(totalKB)) * 100.0
@@ -214,9 +216,16 @@ func readTemperatures() (cpuC, gpuC, ssdC float64) {
 	}
 	if ssdC == 0 {
 		// shortcut: smartctl spawns a subprocess only as fallback when kernel drivetemp is absent.
-		ssdC = readSSDTempSmartctl("/dev/sda")
+		ssdC = readSSDTempSmartctl(diskDevice())
 	}
 	return cpuC, gpuC, ssdC
+}
+
+func diskDevice() string {
+	if dev := strings.TrimSpace(os.Getenv("SENTINEL_DISK_DEVICE")); dev != "" {
+		return dev
+	}
+	return "/dev/sda"
 }
 
 func readMilliTemp(path string) float64 {
@@ -238,7 +247,9 @@ func readSSDTempSmartctl(device string) float64 {
 	if _, err := exec.LookPath("smartctl"); err != nil {
 		return 0
 	}
-	out, err := exec.Command("smartctl", "-A", device).Output()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "smartctl", "-A", device).Output()
 	if err != nil {
 		return 0
 	}
@@ -278,11 +289,9 @@ func readPowerSupply() (acOnline bool, batteryPresent bool) {
 }
 
 func round1(v float64) float64 {
-	val, _ := strconv.ParseFloat(fmt.Sprintf("%.1f", v), 64)
-	return val
+	return math.Round(v*10) / 10
 }
 
 func round2(v float64) float64 {
-	val, _ := strconv.ParseFloat(fmt.Sprintf("%.2f", v), 64)
-	return val
+	return math.Round(v*100) / 100
 }
