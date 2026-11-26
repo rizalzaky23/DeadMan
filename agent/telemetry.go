@@ -2,7 +2,11 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"math"
+	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -80,47 +84,77 @@ func (c *Collector) Collect(nodeID string) TelemetryPayload {
 	}
 }
 
+type dockerAPIPort struct {
+	PrivatePort int    `json:"PrivatePort"`
+	PublicPort  int    `json:"PublicPort"`
+	Type        string `json:"Type"`
+}
+
+type dockerAPIContainer struct {
+	ID     string          `json:"Id"`
+	Names  []string        `json:"Names"`
+	Image  string          `json:"Image"`
+	State  string          `json:"State"`
+	Status string          `json:"Status"`
+	Ports  []dockerAPIPort `json:"Ports"`
+}
+
+// readDockerContainers queries /var/run/docker.sock directly via stdlib net/http
+// to avoid spawning the heavy docker CLI binary every 15s inside the systemd cgroup.
 func readDockerContainers() []DockerContainer {
-	if _, err := exec.LookPath("docker"); err != nil {
+	const sockPath = "/var/run/docker.sock"
+	if _, err := os.Stat(sockPath); err != nil {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(
-		ctx,
-		"docker",
-		"ps",
-		"-a",
-		"--format",
-		"{{.ID}}\t{{.Names}}\t{{.Image}}\t{{.State}}\t{{.Status}}\t{{.Ports}}",
-	).Output()
+	transport := &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(ctx, "unix", sockPath)
+		},
+	}
+	defer transport.CloseIdleConnections()
+
+	client := &http.Client{Transport: transport, Timeout: 2 * time.Second}
+	resp, err := client.Get("http://unix/containers/json?all=1")
 	if err != nil {
 		return nil
 	}
-	return parseDockerLines(string(out))
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil
+	}
+
+	var raw []dockerAPIContainer
+	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
+		return nil
+	}
+	return mapDockerAPIContainers(raw)
 }
 
-func parseDockerLines(raw string) []DockerContainer {
-	var list []DockerContainer
-	for _, line := range strings.Split(strings.TrimSpace(raw), "\n") {
-		if strings.TrimSpace(line) == "" {
-			continue
+func mapDockerAPIContainers(raw []dockerAPIContainer) []DockerContainer {
+	list := make([]DockerContainer, 0, len(raw))
+	for _, c := range raw {
+		name := c.ID
+		if len(c.Names) > 0 {
+			name = strings.TrimPrefix(c.Names[0], "/")
 		}
-		parts := strings.Split(line, "\t")
-		if len(parts) < 5 {
-			continue
+		shortID := c.ID
+		if len(shortID) > 12 {
+			shortID = shortID[:12]
 		}
-		ports := ""
-		if len(parts) >= 6 {
-			ports = strings.TrimSpace(parts[5])
+		var portParts []string
+		for _, p := range c.Ports {
+			if p.PublicPort > 0 {
+				portParts = append(portParts, fmt.Sprintf("%d->%d/%s", p.PublicPort, p.PrivatePort, p.Type))
+			}
 		}
 		list = append(list, DockerContainer{
-			ID:     strings.TrimSpace(parts[0]),
-			Name:   strings.TrimSpace(parts[1]),
-			Image:  strings.TrimSpace(parts[2]),
-			State:  strings.ToLower(strings.TrimSpace(parts[3])),
-			Status: strings.TrimSpace(parts[4]),
-			Ports:  ports,
+			ID:     shortID,
+			Name:   name,
+			Image:  c.Image,
+			State:  strings.ToLower(c.State),
+			Status: c.Status,
+			Ports:  strings.Join(portParts, ", "),
 		})
 	}
 	return list

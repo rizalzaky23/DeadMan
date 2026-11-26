@@ -9,7 +9,7 @@ EnvironmentFile=/etc/sentinel/agent.env
 ExecStart=/usr/local/bin/sentinel-agent
 Restart=always
 RestartSec=5
-MemoryMax=32M
+MemoryMax=64M
 
 [Install]
 WantedBy=multi-user.target

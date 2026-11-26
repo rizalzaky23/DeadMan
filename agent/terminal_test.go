@@ -49,13 +49,27 @@ func TestStripANSIAndParseDocker(t *testing.T) {
 		t.Fatalf("expected clean string, got %q", clean)
 	}
 
-	raw := "abc123\tnginx-proxy\tnginx:alpine\tRunning\tUp 5 hours\t0.0.0.0:80->80/tcp\n" +
-		"def456\tpostgres-db\tpostgres:16\tExited\tExited (0) 2 hours ago\t"
-	containers := parseDockerLines(raw)
+	containers := mapDockerAPIContainers([]dockerAPIContainer{
+		{
+			ID:     "abc1234567890000",
+			Names:  []string{"/nginx-proxy"},
+			Image:  "nginx:alpine",
+			State:  "Running",
+			Status: "Up 5 hours",
+			Ports:  []dockerAPIPort{{PublicPort: 80, PrivatePort: 80, Type: "tcp"}},
+		},
+		{
+			ID:     "def4567890120000",
+			Names:  []string{"/postgres-db"},
+			Image:  "postgres:16",
+			State:  "Exited",
+			Status: "Exited (0) 2 hours ago",
+		},
+	})
 	if len(containers) != 2 {
 		t.Fatalf("expected 2 containers, got %d", len(containers))
 	}
-	if containers[0].Name != "nginx-proxy" || containers[0].State != "running" {
+	if containers[0].Name != "nginx-proxy" || containers[0].State != "running" || containers[0].Ports != "80->80/tcp" {
 		t.Fatalf("unexpected container[0]: %+v", containers[0])
 	}
 	if containers[1].Name != "postgres-db" || containers[1].State != "exited" {
