@@ -1,9 +1,11 @@
 import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api_client.dart';
+import 'fcm_service.dart';
 import 'local_db.dart';
 import 'models.dart';
 
@@ -45,28 +47,41 @@ class SentinelState {
     return double.parse((sum / snapshot.dailyStability.length).toStringAsFixed(1));
   }
 
-  List<PostMortemCheck> get postMortemChecks => [
-        PostMortemCheck(
-          label: 'Systemd Journal',
-          statusText: isOffline ? 'Unclean' : 'Synced',
-          healthy: !isOffline,
-        ),
-        const PostMortemCheck(
-          label: 'SMART SSD',
-          statusText: 'Passed',
-          healthy: true,
-        ),
-        PostMortemCheck(
-          label: 'AC Power',
-          statusText: node.acOnline && !isOffline ? 'Online' : 'Power Loss',
-          healthy: node.acOnline && !isOffline,
-        ),
-        PostMortemCheck(
-          label: 'Cloudflare Tunnel',
-          statusText: isOffline ? 'Unreachable' : 'Active',
-          healthy: !isOffline,
-        ),
-      ];
+  List<PostMortemCheck> get postMortemChecks {
+    final latest = snapshot.activeIncident ??
+        (snapshot.incidents.isNotEmpty ? snapshot.incidents.first : null);
+    final lastWasUnclean = isOffline ||
+        (latest != null &&
+            !latest.isResolved &&
+            latest.suspectedCause == 'SUSPECTED_POWER_LOSS');
+    final retract = node.powerOffRetractCount ?? 0;
+    final ssdHealthy = node.tempSsdC < 65;
+
+    return [
+      PostMortemCheck(
+        label: 'Systemd Journal',
+        statusText: lastWasUnclean ? 'Unclean' : 'Synced',
+        healthy: !lastWasUnclean,
+      ),
+      PostMortemCheck(
+        label: 'SMART SSD',
+        statusText: ssdHealthy
+            ? (retract > 0 ? 'Passed ($retract cuts)' : 'Passed')
+            : 'Hot (${node.tempSsdC.round()}°C)',
+        healthy: ssdHealthy,
+      ),
+      PostMortemCheck(
+        label: 'AC Power',
+        statusText: node.acOnline && !isOffline ? 'Online' : 'Power Loss',
+        healthy: node.acOnline && !isOffline,
+      ),
+      PostMortemCheck(
+        label: 'Cloudflare Tunnel',
+        statusText: isOffline ? 'Unreachable' : 'Active',
+        healthy: !isOffline,
+      ),
+    ];
+  }
 
   SentinelState copyWith({
     DashboardSnapshot? snapshot,
@@ -108,8 +123,11 @@ final sentinelProvider = NotifierProvider<SentinelController, SentinelState>(
 );
 
 class SentinelController extends Notifier<SentinelState> {
+  static const _secureStorage = FlutterSecureStorage();
   Timer? _ticker;
   bool _initialized = false;
+  String? _fcmToken;
+  int _incidentsPage = 1;
 
   @override
   SentinelState build() {
@@ -134,8 +152,17 @@ class SentinelController extends Notifier<SentinelState> {
         final diffSec = ((nowMs - started) / 1000).floor().clamp(0, 9999999);
         state = state.copyWith(liveDowntimeSec: diffSec);
       } else {
-        final next = state.watchdogCountdownSec <= 1 ? 15 : state.watchdogCountdownSec - 1;
-        state = state.copyWith(watchdogCountdownSec: next, liveDowntimeSec: 0);
+        if (state.watchdogCountdownSec <= 1) {
+          state = state.copyWith(watchdogCountdownSec: 15, liveDowntimeSec: 0);
+          if (state.apiBaseUrl.isNotEmpty && state.apiToken.isNotEmpty && !state.isSyncing) {
+            unawaited(pingNow());
+          }
+        } else {
+          state = state.copyWith(
+            watchdogCountdownSec: state.watchdogCountdownSec - 1,
+            liveDowntimeSec: 0,
+          );
+        }
       }
     });
   }
@@ -149,8 +176,21 @@ class SentinelController extends Notifier<SentinelState> {
     try {
       final prefs = await SharedPreferences.getInstance();
       baseUrl = prefs.getString('sentinel_api_url') ?? '';
-      token = prefs.getString('sentinel_api_token') ?? '';
       nodeId = prefs.getString('sentinel_node_id') ?? 'dell-inspiron-01';
+      try {
+        token = (await _secureStorage.read(key: 'sentinel_api_token')) ?? '';
+      } catch (_) {}
+      // Migrate legacy plain-text token if present in SharedPreferences.
+      if (token.isEmpty) {
+        final legacy = prefs.getString('sentinel_api_token') ?? '';
+        if (legacy.isNotEmpty) {
+          token = legacy;
+          try {
+            await _secureStorage.write(key: 'sentinel_api_token', value: legacy);
+            await prefs.remove('sentinel_api_token');
+          } catch (_) {}
+        }
+      }
     } catch (_) {
       // Fallback safely when running in tests without platform channel mocks.
     }
@@ -173,8 +213,59 @@ class SentinelController extends Notifier<SentinelState> {
       lastLatencyMs: cached.sparklinePoints.isNotEmpty ? cached.sparklinePoints.last.latencyMs : 23,
     );
 
+    unawaited(
+      FcmService.initialize(
+        onToken: (fcmToken) async {
+          _fcmToken = fcmToken;
+          await _registerFcmTokenIfConfigured();
+        },
+        onMessage: (data) async {
+          await ref.read(localDbProvider).applyFcmPayload(data);
+          final refreshed = await ref.read(localDbProvider).loadCachedSnapshot(state.nodeId);
+          state = state.copyWith(snapshot: refreshed);
+          if (state.apiBaseUrl.isNotEmpty && state.apiToken.isNotEmpty) {
+            await pingNow();
+          }
+        },
+      ),
+    );
+
     if (baseUrl.isNotEmpty && token.isNotEmpty) {
       await pingNow();
+      await _registerFcmTokenIfConfigured();
+    }
+  }
+
+  Future<void> _registerFcmTokenIfConfigured() async {
+    final fcmToken = _fcmToken;
+    if (fcmToken == null || fcmToken.isEmpty) return;
+    if (state.apiBaseUrl.isEmpty || state.apiToken.isEmpty) return;
+    try {
+      await ref.read(apiClientProvider).registerDeviceToken(
+            baseUrl: state.apiBaseUrl,
+            token: state.apiToken,
+            fcmToken: fcmToken,
+          );
+    } catch (_) {}
+  }
+
+  Future<void> refreshIncidents({bool loadMore = false}) async {
+    if (state.apiBaseUrl.isEmpty || state.apiToken.isEmpty) return;
+    final nextPage = loadMore ? _incidentsPage + 1 : 1;
+    try {
+      final fetched = await ref.read(apiClientProvider).fetchIncidents(
+            baseUrl: state.apiBaseUrl,
+            token: state.apiToken,
+            nodeId: state.nodeId,
+            page: nextPage,
+          );
+      if (fetched.isEmpty) return;
+      _incidentsPage = nextPage;
+      await ref.read(localDbProvider).saveIncidents(fetched);
+      final cached = await ref.read(localDbProvider).loadCachedSnapshot(state.nodeId);
+      state = state.copyWith(snapshot: cached, clearSyncError: true);
+    } catch (e) {
+      state = state.copyWith(syncError: 'Failed to load incidents (${e.toString()})');
     }
   }
 
@@ -332,18 +423,30 @@ class SentinelController extends Notifier<SentinelState> {
     required String apiToken,
     required String nodeId,
   }) async {
+    final cleanUrl = apiBaseUrl.trim();
+    final cleanToken = apiToken.trim();
+    final cleanNode = nodeId.trim().isEmpty ? 'dell-inspiron-01' : nodeId.trim();
+
     try {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setString('sentinel_api_url', apiBaseUrl.trim());
-      await prefs.setString('sentinel_api_token', apiToken.trim());
-      await prefs.setString('sentinel_node_id', nodeId.trim());
+      await prefs.setString('sentinel_api_url', cleanUrl);
+      await prefs.setString('sentinel_node_id', cleanNode);
+      try {
+        await _secureStorage.write(key: 'sentinel_api_token', value: cleanToken);
+      } catch (_) {
+        await prefs.setString('sentinel_api_token', cleanToken);
+      }
     } catch (_) {}
 
+    final cached = await ref.read(localDbProvider).loadCachedSnapshot(cleanNode);
+    _incidentsPage = 1;
     state = state.copyWith(
-      apiBaseUrl: apiBaseUrl.trim(),
-      apiToken: apiToken.trim(),
-      nodeId: nodeId.trim().isEmpty ? 'dell-inspiron-01' : nodeId.trim(),
+      snapshot: cached,
+      apiBaseUrl: cleanUrl,
+      apiToken: cleanToken,
+      nodeId: cleanNode,
     );
     await pingNow();
+    await _registerFcmTokenIfConfigured();
   }
 }

@@ -16,6 +16,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   late final TextEditingController _urlCtrl;
   late final TextEditingController _tokenCtrl;
   late final TextEditingController _nodeCtrl;
+  bool _syncedFromBootstrap = false;
 
   @override
   void initState() {
@@ -24,6 +25,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     _urlCtrl = TextEditingController(text: st.apiBaseUrl);
     _tokenCtrl = TextEditingController(text: st.apiToken);
     _nodeCtrl = TextEditingController(text: st.nodeId);
+    _syncedFromBootstrap = !st.isLoadingCache;
   }
 
   @override
@@ -36,6 +38,21 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<SentinelState>(sentinelProvider, (prev, next) {
+      if (!_syncedFromBootstrap && !next.isLoadingCache) {
+        _syncedFromBootstrap = true;
+        if (_urlCtrl.text.isEmpty && next.apiBaseUrl.isNotEmpty) {
+          _urlCtrl.text = next.apiBaseUrl;
+        }
+        if (_tokenCtrl.text.isEmpty && next.apiToken.isNotEmpty) {
+          _tokenCtrl.text = next.apiToken;
+        }
+        if (next.nodeId.isNotEmpty && _nodeCtrl.text != next.nodeId) {
+          _nodeCtrl.text = next.nodeId;
+        }
+      }
+    });
+
     final state = ref.watch(sentinelProvider);
     final ctrl = ref.read(sentinelProvider.notifier);
 

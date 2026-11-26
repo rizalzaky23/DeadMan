@@ -17,6 +17,7 @@ class NodeStatus {
   final bool acOnline;
   final bool batteryPresent;
   final String? activeIncidentId;
+  final int? powerOffRetractCount;
 
   const NodeStatus({
     required this.nodeId,
@@ -35,6 +36,7 @@ class NodeStatus {
     required this.acOnline,
     required this.batteryPresent,
     this.activeIncidentId,
+    this.powerOffRetractCount,
   });
 
   bool get isOffline => status.toUpperCase() == 'OFFLINE';
@@ -55,6 +57,7 @@ class NodeStatus {
     bool? batteryPresent,
     String? activeIncidentId,
     bool clearActiveIncident = false,
+    int? powerOffRetractCount,
   }) {
     return NodeStatus(
       nodeId: nodeId,
@@ -73,6 +76,7 @@ class NodeStatus {
       acOnline: acOnline ?? this.acOnline,
       batteryPresent: batteryPresent ?? this.batteryPresent,
       activeIncidentId: clearActiveIncident ? null : (activeIncidentId ?? this.activeIncidentId),
+      powerOffRetractCount: powerOffRetractCount ?? this.powerOffRetractCount,
     );
   }
 
@@ -94,6 +98,7 @@ class NodeStatus {
       acOnline: (map['ac_online'] == 1 || map['ac_online'] == true),
       batteryPresent: (map['battery_present'] == 1 || map['battery_present'] == true),
       activeIncidentId: map['active_incident_id'] as String?,
+      powerOffRetractCount: (map['power_off_retract_count'] as num?)?.toInt(),
     );
   }
 
@@ -115,6 +120,7 @@ class NodeStatus {
       'ac_online': acOnline ? 1 : 0,
       'battery_present': batteryPresent ? 1 : 0,
       'active_incident_id': activeIncidentId,
+      'power_off_retract_count': powerOffRetractCount ?? 0,
     };
   }
 }
@@ -330,28 +336,39 @@ class DashboardSnapshot {
   }
 
   /// Offline-first seed reflecting Dell Inspiron 14-3467 diagnostics.
-  factory DashboardSnapshot.seededDefault({int? nowMs}) {
+  factory DashboardSnapshot.seededDefault({String nodeId = 'dell-inspiron-01', int? nowMs}) {
     final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
-    const nodeId = 'dell-inspiron-01';
+    final isDefaultNode = nodeId == 'dell-inspiron-01';
 
     final node = NodeStatus(
       nodeId: nodeId,
-      hostname: 'Dell Inspiron Server',
+      hostname: isDefaultNode ? 'Dell Inspiron Server' : nodeId,
       status: 'ONLINE',
       lastHeartbeatAt: now - 4000,
-      uptimeSec: 18420, // 5h 7m
-      cpuPercent: 4.2,
-      loadAvg1m: 0.18,
-      ramPercent: 24.0,
-      diskRootPercent: 14.0,
-      efivarsPercent: 96.0,
-      tempCpuC: 39.0,
-      tempSsdC: 40.0,
-      tempGpuC: 45.0,
+      uptimeSec: isDefaultNode ? 18420 : 0,
+      cpuPercent: isDefaultNode ? 4.2 : 0,
+      loadAvg1m: isDefaultNode ? 0.18 : 0,
+      ramPercent: isDefaultNode ? 24.0 : 0,
+      diskRootPercent: isDefaultNode ? 14.0 : 0,
+      efivarsPercent: isDefaultNode ? 96.0 : 0,
+      tempCpuC: isDefaultNode ? 39.0 : 0,
+      tempSsdC: isDefaultNode ? 40.0 : 0,
+      tempGpuC: isDefaultNode ? 45.0 : 0,
       acOnline: true,
       batteryPresent: false,
       activeIncidentId: null,
+      powerOffRetractCount: isDefaultNode ? 255 : 0,
     );
+
+    if (!isDefaultNode) {
+      return DashboardSnapshot(
+        nodeStatus: node,
+        activeIncident: null,
+        incidents: const [],
+        sparklinePoints: const [],
+        dailyStability: const [],
+      );
+    }
 
     final incidents = [
       IncidentRecord(

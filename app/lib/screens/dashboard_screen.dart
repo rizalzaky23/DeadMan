@@ -75,7 +75,7 @@ class DashboardScreen extends ConsumerWidget {
                                     border: Border.all(color: AppTheme.cardBorder),
                                   ),
                                   child: Text(
-                                    'Last seen: ${_formatClockWib(node.lastHeartbeatAt)}',
+                                    'Last seen: ${_formatClockLocal(node.lastHeartbeatAt)}',
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: AppTheme.tabularStyle(
@@ -235,9 +235,9 @@ class DashboardScreen extends ConsumerWidget {
                                     fontWeight: FontWeight.w700,
                                   ),
                                 ),
-                                const Text(
-                                  'Optimal',
-                                  style: TextStyle(
+                                Text(
+                                  _healthLabel(state.uptimeHealthPercent),
+                                  style: const TextStyle(
                                     fontSize: 10,
                                     color: AppTheme.textSecondary,
                                   ),
@@ -259,7 +259,7 @@ class DashboardScreen extends ConsumerWidget {
                             Expanded(
                               child: _MiniStat(
                                 label: 'Crashes (30d)',
-                                value: '${state.snapshot.incidents.length}',
+                                value: '${_countCrashes30d(state.snapshot.incidents)}',
                                 alignEnd: true,
                               ),
                             ),
@@ -331,7 +331,9 @@ class DashboardScreen extends ConsumerWidget {
                                   ),
                                 ),
                                 Text(
-                                  isOffline ? 'POWER LOSS' : 'Watching',
+                                  isOffline
+                                      ? _shortOfflineLabel(activeOrLatestIncident?.suspectedCause)
+                                      : 'Watching',
                                   style: TextStyle(
                                     fontSize: 9,
                                     fontWeight: isOffline ? FontWeight.w700 : FontWeight.w500,
@@ -539,11 +541,38 @@ class DashboardScreen extends ConsumerWidget {
     return 'High';
   }
 
-  static String _formatClockWib(int unixMs) {
-    if (unixMs <= 0) return '21:46 WIB';
-    final utc = DateTime.fromMillisecondsSinceEpoch(unixMs, isUtc: true);
-    final wib = utc.add(const Duration(hours: 7));
-    return '${wib.hour.toString().padLeft(2, '0')}:${wib.minute.toString().padLeft(2, '0')} WIB';
+  static String _healthLabel(double pct) {
+    if (pct >= 95) return 'Optimal';
+    if (pct >= 80) return 'Degraded';
+    return 'Critical';
+  }
+
+  static int _countCrashes30d(List<IncidentRecord> incidents) {
+    final cutoff = DateTime.now().millisecondsSinceEpoch - const Duration(days: 30).inMilliseconds;
+    return incidents.where((i) {
+      if (i.startedAt < cutoff) return false;
+      final cause = i.confirmedCause ?? i.suspectedCause;
+      return cause != 'CLEAN_SHUTDOWN' && cause != 'NETWORK_OR_TUNNEL_DROP';
+    }).length;
+  }
+
+  static String _shortOfflineLabel(String? suspectedCause) {
+    switch (suspectedCause) {
+      case 'SUSPECTED_THERMAL':
+      case 'THERMAL_SHUTDOWN':
+        return 'THERMAL';
+      case 'SUSPECTED_OS_CRASH':
+      case 'KERNEL_OR_OOM_CRASH':
+        return 'OS CRASH';
+      default:
+        return 'POWER LOSS';
+    }
+  }
+
+  static String _formatClockLocal(int unixMs) {
+    if (unixMs <= 0) return '--:--';
+    final dt = DateTime.fromMillisecondsSinceEpoch(unixMs);
+    return '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}';
   }
 
   static String _formatUptimeShort(int sec) {

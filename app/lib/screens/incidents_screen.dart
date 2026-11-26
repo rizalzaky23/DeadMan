@@ -12,11 +12,18 @@ class IncidentsScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final state = ref.watch(sentinelProvider);
+    final ctrl = ref.read(sentinelProvider.notifier);
     final incidents = state.snapshot.incidents;
+    final hasCloudConfig = state.apiBaseUrl.isNotEmpty && state.apiToken.isNotEmpty;
 
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 108),
-      children: [
+    return RefreshIndicator(
+      color: AppTheme.accentBlue,
+      backgroundColor: AppTheme.cardSurface,
+      onRefresh: () => ctrl.refreshIncidents(),
+      child: ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 108),
+        children: [
         const Text(
           'Incident Logs',
           style: TextStyle(
@@ -130,7 +137,20 @@ class IncidentsScreen extends ConsumerWidget {
               ),
             );
           }),
+        if (hasCloudConfig) ...[
+          const SizedBox(height: 4),
+          OutlinedButton(
+            onPressed: () => ctrl.refreshIncidents(loadMore: true),
+            style: OutlinedButton.styleFrom(
+              foregroundColor: AppTheme.accentBlue,
+              side: const BorderSide(color: AppTheme.cardBorder),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+            ),
+            child: const Text('Load Older Incidents'),
+          ),
+        ],
       ],
+      ),
     );
   }
 

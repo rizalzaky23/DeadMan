@@ -48,10 +48,10 @@ class HardwareScreen extends ConsumerWidget {
                 value: node.batteryPresent ? 'Detected' : 'Missing (0%)',
                 valueColor: node.batteryPresent ? AppTheme.onlineGreen : AppTheme.warningAmber,
               ),
-              const _InfoRow(
+              _InfoRow(
                 label: 'Power Loss Risk',
-                value: 'High without UPS / Battery',
-                valueColor: AppTheme.warningAmber,
+                value: node.batteryPresent ? 'Protected (Battery Present)' : 'High without UPS / Battery',
+                valueColor: node.batteryPresent ? AppTheme.onlineGreen : AppTheme.warningAmber,
               ),
             ],
           ),
@@ -71,11 +71,11 @@ class HardwareScreen extends ConsumerWidget {
                 value: '${node.tempCpuC.toStringAsFixed(1)} °C',
               ),
               _InfoRow(
-                label: 'SSD Drive (/dev/sda)',
+                label: 'SSD Drive',
                 value: '${node.tempSsdC.toStringAsFixed(1)} °C',
               ),
               _InfoRow(
-                label: 'Discrete GPU (radeon)',
+                label: 'Discrete GPU',
                 value: '${node.tempGpuC.toStringAsFixed(1)} °C',
               ),
             ],
@@ -91,16 +91,19 @@ class HardwareScreen extends ConsumerWidget {
                 style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
               ),
               const SizedBox(height: 12),
-              const _InfoRow(label: 'Drive Model', value: 'V-GEN10SM21AR256'),
-              const _InfoRow(
-                label: 'SMART Health',
-                value: 'PASSED',
-                valueColor: AppTheme.onlineGreen,
+              _InfoRow(
+                label: 'SMART Thermal Status',
+                value: node.tempSsdC >= 65 ? 'WARNING (${node.tempSsdC.round()}°C)' : 'PASSED',
+                valueColor: node.tempSsdC >= 65 ? AppTheme.offlineRed : AppTheme.onlineGreen,
               ),
-              const _InfoRow(
+              _InfoRow(
                 label: 'Power-Off Retract Count',
-                value: '255',
-                valueColor: AppTheme.warningAmber,
+                value: (node.powerOffRetractCount ?? 0) > 0
+                    ? '${node.powerOffRetractCount}'
+                    : 'Pending post-mortem',
+                valueColor: (node.powerOffRetractCount ?? 0) > 0
+                    ? AppTheme.warningAmber
+                    : AppTheme.textSecondary,
               ),
               _InfoRow(
                 label: 'EFI Vars (/sys/firmware/efi)',

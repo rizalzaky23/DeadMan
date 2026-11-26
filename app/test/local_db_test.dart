@@ -52,6 +52,22 @@ void main() {
     expect(reloaded.activeIncident?.evidenceLogs.length, 2);
     expect(reloaded.sparklinePoints.length, initial.sparklinePoints.length);
 
+    // FCM payload updates SQLite directly for background/terminated alerts.
+    await db.applyFcmPayload({
+      'node_id': 'dell-inspiron-01',
+      'status': 'ONLINE',
+      'incident_id': 'inc_test_offline',
+      'confirmed_cause': 'HARD_POWER_LOSS',
+    });
+    final afterFcm = await db.loadCachedSnapshot('dell-inspiron-01');
+    expect(afterFcm.nodeStatus.isOffline, isFalse);
+    expect(afterFcm.incidents.first.confirmedCause, 'HARD_POWER_LOSS');
+
+    // Requesting a different nodeId must not return dell-inspiron-01 dummy data.
+    final other = await db.loadCachedSnapshot('custom-node-02');
+    expect(other.nodeStatus.nodeId, 'custom-node-02');
+    expect(other.incidents, isEmpty);
+
     await db.close();
   });
 }

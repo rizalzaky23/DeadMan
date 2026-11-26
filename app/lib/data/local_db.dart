@@ -15,7 +15,7 @@ class LocalDb {
     final dbPath = overridePath ?? p.join(await getDatabasesPath(), 'sentinel_node.db');
     _db = await openDatabase(
       dbPath,
-      version: 1,
+      version: 2,
       onCreate: (db, version) async {
         await db.execute('''
           CREATE TABLE node_status (
@@ -34,7 +34,8 @@ class LocalDb {
             temp_gpu_c REAL NOT NULL,
             ac_online INTEGER NOT NULL,
             battery_present INTEGER NOT NULL,
-            active_incident_id TEXT
+            active_incident_id TEXT,
+            power_off_retract_count INTEGER DEFAULT 0
           )
         ''');
 
@@ -66,6 +67,13 @@ class LocalDb {
           )
         ''');
       },
+      onUpgrade: (db, oldVersion, newVersion) async {
+        if (oldVersion < 2) {
+          await db.execute(
+            'ALTER TABLE node_status ADD COLUMN power_off_retract_count INTEGER DEFAULT 0',
+          );
+        }
+      },
     );
     return _db!;
   }
@@ -80,8 +88,10 @@ class LocalDb {
     );
 
     if (nodeRows.isEmpty) {
-      final seed = DashboardSnapshot.seededDefault();
-      await saveSnapshot(seed);
+      final seed = DashboardSnapshot.seededDefault(nodeId: nodeId);
+      if (nodeId == 'dell-inspiron-01') {
+        await saveSnapshot(seed);
+      }
       return seed;
     }
 
@@ -188,6 +198,77 @@ class LocalDb {
       ));
     }
     return out;
+  }
+
+  Future<void> saveIncidents(List<IncidentRecord> incidents) async {
+    if (incidents.isEmpty) return;
+    final db = await _open();
+    await db.transaction((txn) async {
+      for (final inc in incidents) {
+        await txn.insert(
+          'incidents',
+          inc.toDbMap(),
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
+      }
+    });
+  }
+
+  /// Updates SQLite directly from an FCM data payload (works in background/terminated isolate).
+  Future<void> applyFcmPayload(Map<String, dynamic> data) async {
+    final nodeId = data['node_id']?.toString();
+    final status = data['status']?.toString().toUpperCase();
+    if (nodeId == null || nodeId.isEmpty || status == null) return;
+
+    final db = await _open();
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final incidentId = data['incident_id']?.toString();
+    final startedAt = int.tryParse(data['started_at']?.toString() ?? '') ?? nowMs;
+
+    await db.transaction((txn) async {
+      if (status == 'OFFLINE') {
+        await txn.update(
+          'node_status',
+          {
+            'status': 'OFFLINE',
+            if (incidentId != null && incidentId.isNotEmpty) 'active_incident_id': incidentId,
+          },
+          where: 'node_id = ?',
+          whereArgs: [nodeId],
+        );
+        if (incidentId != null && incidentId.isNotEmpty) {
+          final suspected = data['suspected_cause']?.toString() ?? 'SUSPECTED_POWER_LOSS';
+          await txn.insert(
+            'incidents',
+            IncidentRecord(
+              id: incidentId,
+              nodeId: nodeId,
+              startedAt: startedAt,
+              suspectedCause: suspected,
+              evidenceLogs: const ['fcm: High-priority outage alert received from Watchdog'],
+              isResolved: false,
+            ).toDbMap(),
+            conflictAlgorithm: ConflictAlgorithm.ignore,
+          );
+        }
+      } else if (status == 'ONLINE') {
+        await txn.update(
+          'node_status',
+          {'status': 'ONLINE', 'last_heartbeat_at': nowMs, 'active_incident_id': null},
+          where: 'node_id = ?',
+          whereArgs: [nodeId],
+        );
+        final confirmed = data['confirmed_cause']?.toString();
+        if (incidentId != null && incidentId.isNotEmpty && confirmed != null) {
+          await txn.update(
+            'incidents',
+            {'ended_at': nowMs, 'confirmed_cause': confirmed, 'is_resolved': 1},
+            where: 'id = ?',
+            whereArgs: [incidentId],
+          );
+        }
+      }
+    });
   }
 
   Future<void> close() async {
