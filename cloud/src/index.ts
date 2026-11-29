@@ -48,6 +48,7 @@ interface NodeStatusRow {
 
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 const ONE_HOUR_MS = 60 * 60 * 1000;
+const TWO_HOURS_MS = 2 * ONE_HOUR_MS;
 const HEARTBEAT_TIMEOUT_MS = 60_000;
 const TERMINAL_CMD_MAX_LEN = 512;
 const TERMINAL_OUTPUT_MAX_LEN = 32_768;
@@ -106,14 +107,25 @@ export default {
     return jsonResponse({ error: 'not_found' }, 404);
   },
 
-  async scheduled(_event: unknown, env: Env): Promise<void> {
-    const now = Date.now();
-    await env.DB.prepare(`DELETE FROM telemetry_points WHERE recorded_at < ?`)
-      .bind(now - SEVEN_DAYS_MS)
-      .run();
-    await env.DB.prepare(`DELETE FROM terminal_commands WHERE created_at < ?`)
-      .bind(now - SEVEN_DAYS_MS)
-      .run();
+  async scheduled(event: unknown, env: Env): Promise<void> {
+    const scheduledTime = (event as { scheduledTime?: number } | null)?.scheduledTime;
+    const now = typeof scheduledTime === 'number' ? scheduledTime : Date.now();
+    if (new Date(now).getUTCMinutes() === 0) {
+      await env.DB.prepare(
+        `DELETE FROM telemetry_points WHERE id IN (
+           SELECT id FROM telemetry_points WHERE recorded_at < ? LIMIT 2000
+         )`,
+      )
+        .bind(now - TWO_HOURS_MS)
+        .run();
+      await env.DB.prepare(
+        `DELETE FROM terminal_commands WHERE id IN (
+           SELECT id FROM terminal_commands WHERE created_at < ? LIMIT 500
+         )`,
+      )
+        .bind(now - SEVEN_DAYS_MS)
+        .run();
+    }
 
     const staleBefore = now - HEARTBEAT_TIMEOUT_MS;
     const { results } = await env.DB.prepare(
@@ -535,27 +547,38 @@ async function handleTerminalPoll(url: URL, env: Env): Promise<Response> {
   if (!nodeId) return jsonResponse({ error: 'missing_node_id' }, 400);
 
   const now = Date.now();
-  await env.DB.prepare(
-    `UPDATE terminal_commands SET status = 'TIMEOUT', completed_at = ?
-     WHERE node_id = ? AND status = 'PENDING' AND created_at < ?`,
-  )
-    .bind(now, nodeId, now - TERMINAL_EXPIRE_MS)
-    .run();
-
-  const next = await env.DB.prepare(
-    `SELECT id, command FROM terminal_commands
+  let next = await env.DB.prepare(
+    `SELECT id, command, created_at FROM terminal_commands
      WHERE node_id = ? AND status = 'PENDING' ORDER BY created_at ASC LIMIT 1`,
   )
     .bind(nodeId)
-    .first<{ id: string; command: string }>();
+    .first<{ id: string; command: string; created_at: number }>();
 
   if (!next) return jsonResponse({ command: null });
+
+  if (next.created_at < now - TERMINAL_EXPIRE_MS) {
+    await env.DB.prepare(
+      `UPDATE terminal_commands SET status = 'TIMEOUT', completed_at = ?
+       WHERE node_id = ? AND status = 'PENDING' AND created_at < ?`,
+    )
+      .bind(now, nodeId, now - TERMINAL_EXPIRE_MS)
+      .run();
+
+    next = await env.DB.prepare(
+      `SELECT id, command, created_at FROM terminal_commands
+       WHERE node_id = ? AND status = 'PENDING' ORDER BY created_at ASC LIMIT 1`,
+    )
+      .bind(nodeId)
+      .first<{ id: string; command: string; created_at: number }>();
+
+    if (!next) return jsonResponse({ command: null });
+  }
 
   await env.DB.prepare(`UPDATE terminal_commands SET status = 'RUNNING' WHERE id = ? AND status = 'PENDING'`)
     .bind(next.id)
     .run();
 
-  return jsonResponse({ command: next });
+  return jsonResponse({ command: { id: next.id, command: next.command } });
 }
 
 async function handleTerminalResult(request: Request, env: Env): Promise<Response> {

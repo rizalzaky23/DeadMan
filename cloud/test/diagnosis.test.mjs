@@ -305,7 +305,7 @@ test('terminal relay enforces auth, command validation, polling, and result pers
           if (sql.includes('SELECT * FROM terminal_commands WHERE id = ?')) {
             return cmds.get(args[0]) ?? null;
           }
-          if (sql.includes("SELECT id, command FROM terminal_commands")) {
+          if (sql.includes('SELECT id, command, created_at FROM terminal_commands')) {
             return [...cmds.values()].find((c) => c.node_id === args[0] && c.status === 'PENDING') ?? null;
           }
           return null;
@@ -411,4 +411,40 @@ test('terminal relay enforces auth, command validation, polling, and result pers
   const fetched = await getResp.json();
   assert.equal(fetched.status, 'DONE');
   assert.equal(fetched.output, 'up 14 hours');
+});
+
+test('scheduled runs bounded cleanup only at UTC minute 0', async () => {
+  const deletes = [];
+  const mockDb = {
+    prepare(sql) {
+      let args = [];
+      const stmt = {
+        bind(...v) {
+          args = v;
+          return stmt;
+        },
+        async all() {
+          return { results: [] };
+        },
+        async run() {
+          if (sql.startsWith('DELETE FROM')) {
+            deletes.push({ sql, args });
+          }
+          return {};
+        },
+      };
+      return stmt;
+    },
+  };
+  const env = { DB: mockDb, AGENT_TOKEN: 'a', CLIENT_TOKEN: 'c' };
+
+  await worker.scheduled({ scheduledTime: Date.UTC(2026, 10, 29, 10, 15) }, env);
+  assert.equal(deletes.length, 0);
+
+  const topOfHour = Date.UTC(2026, 10, 29, 10, 0);
+  await worker.scheduled({ scheduledTime: topOfHour }, env);
+  assert.equal(deletes.length, 2);
+  assert.equal(deletes[0].sql.includes('telemetry_points'), true);
+  assert.equal(deletes[0].sql.includes('LIMIT 2000'), true);
+  assert.equal(deletes[0].args[0], topOfHour - 2 * 60 * 60 * 1000);
 });
