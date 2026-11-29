@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../data/jakarta_time.dart';
 import '../data/sentinel_provider.dart';
 import '../theme.dart';
 import '../widgets/bento_card.dart';
@@ -53,10 +54,7 @@ class IncidentsScreen extends ConsumerWidget {
                 : (inc.confirmedCause == 'NETWORK_OR_TUNNEL_DROP'
                     ? AppTheme.accentBlue
                     : AppTheme.warningAmber);
-            final dt = DateTime.fromMillisecondsSinceEpoch(inc.startedAt);
-            final dateLabel =
-                '${dt.year}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')} '
-                '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}';
+            final dateLabel = formatJakartaDateTime(inc.startedAt);
 
             return Padding(
               padding: const EdgeInsets.only(bottom: 12),

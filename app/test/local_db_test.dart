@@ -1,7 +1,46 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sentinel_node/data/api_client.dart';
+import 'package:sentinel_node/data/jakarta_time.dart';
 import 'package:sentinel_node/data/local_db.dart';
 import 'package:sentinel_node/data/models.dart';
+import 'package:sentinel_node/data/sentinel_provider.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+class _FakeApiClient extends SentinelApiClient {
+  String nextStatus = 'OFFLINE';
+  bool shouldThrow = false;
+  int fetchCalls = 0;
+
+  @override
+  Future<({DashboardSnapshot snapshot, int latencyMs})> fetchDashboard({
+    required String baseUrl,
+    required String token,
+    required String nodeId,
+  }) async {
+    fetchCalls++;
+    if (shouldThrow) {
+      throw Exception('timeout');
+    }
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final seed = DashboardSnapshot.seededDefault(nodeId: nodeId, nowMs: nowMs);
+    return (
+      snapshot: DashboardSnapshot(
+        nodeStatus: seed.nodeStatus.copyWith(
+          status: nextStatus,
+          lastHeartbeatAt: nowMs - 2000,
+          acOnline: nextStatus == 'ONLINE',
+          clearActiveIncident: nextStatus == 'ONLINE',
+        ),
+        activeIncident: null,
+        incidents: seed.incidents,
+        sparklinePoints: seed.sparklinePoints,
+        dailyStability: seed.dailyStability,
+      ),
+      latencyMs: 35,
+    );
+  }
+}
 
 void main() {
   setUpAll(() {
@@ -99,5 +138,56 @@ void main() {
     expect(other.incidents, isEmpty);
 
     await db.close();
+  });
+
+  test('jakarta_time formats UTC timestamps explicitly in GMT+7 (WIB)', () {
+    final utcMs = DateTime.utc(2026, 11, 29, 14, 49).millisecondsSinceEpoch;
+    expect(formatJakartaClock(utcMs), '21:49');
+    expect(formatJakartaClock(utcMs, showZone: true), '21:49 WIB');
+    expect(formatJakartaDateTime(utcMs), '2026-11-29 21:49 WIB');
+    expect(formatJakartaClock(0), '--:--');
+    expect(formatJakartaDateTime(0), '--');
+  });
+
+  test('SentinelController recovers from OFFLINE cache to ONLINE on cloud sync', () async {
+    final db = LocalDb(overridePath: inMemoryDatabasePath);
+    final api = _FakeApiClient();
+    final container = ProviderContainer(
+      overrides: [
+        localDbProvider.overrideWithValue(db),
+        apiClientProvider.overrideWithValue(api),
+      ],
+    );
+    addTearDown(() async {
+      container.dispose();
+      await db.close();
+    });
+
+    final ctrl = container.read(sentinelProvider.notifier);
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+
+    await ctrl.updateConfig(
+      apiBaseUrl: 'https://sentinel.example.workers.dev',
+      apiToken: 'tok',
+      nodeId: 'dell-inspiron-01',
+    );
+    expect(container.read(sentinelProvider).isOffline, isTrue);
+    expect(container.read(sentinelProvider).usingCachedOnly, isFalse);
+
+    // Simulate temporary network error -> sets syncError & usingCachedOnly=true
+    api.shouldThrow = true;
+    await ctrl.pingNow();
+    expect(container.read(sentinelProvider).usingCachedOnly, isTrue);
+    expect(container.read(sentinelProvider).syncError, isNotNull);
+
+    // Next sync succeeds with ONLINE -> clears syncError and flips status to ONLINE
+    api.shouldThrow = false;
+    api.nextStatus = 'ONLINE';
+    await ctrl.pingNow();
+    final st = container.read(sentinelProvider);
+    expect(st.isOffline, isFalse);
+    expect(st.usingCachedOnly, isFalse);
+    expect(st.syncError, isNull);
+    expect(st.liveDowntimeSec, 0);
   });
 }

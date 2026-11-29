@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../data/jakarta_time.dart';
 import '../data/models.dart';
 import '../data/sentinel_provider.dart';
 import '../theme.dart';
@@ -35,6 +36,14 @@ class DashboardScreen extends ConsumerWidget {
         physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 108),
         children: [
+          if (state.syncError != null) ...[
+            _SyncErrorBanner(
+              message: state.syncError!,
+              isSyncing: state.isSyncing,
+              onRetry: ctrl.pingNow,
+            ),
+            const SizedBox(height: 12),
+          ],
           if (isOffline && activeOrLatestIncident != null) ...[
             _OfflineAlertBanner(
               incident: activeOrLatestIncident,
@@ -75,7 +84,7 @@ class DashboardScreen extends ConsumerWidget {
                                     border: Border.all(color: AppTheme.cardBorder),
                                   ),
                                   child: Text(
-                                    'Last seen: ${_formatClockLocal(node.lastHeartbeatAt)}',
+                                    'Last: ${formatJakartaClock(node.lastHeartbeatAt, showZone: true)}',
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: AppTheme.tabularStyle(
@@ -287,15 +296,35 @@ class DashboardScreen extends ConsumerWidget {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Text(
-                          'Watchdog Status',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 13.5,
-                            fontWeight: FontWeight.w600,
-                            color: AppTheme.textPrimary,
-                          ),
+                        Row(
+                          children: [
+                            const Expanded(
+                              child: Text(
+                                'Watchdog Status',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: AppTheme.textPrimary,
+                                ),
+                              ),
+                            ),
+                            InkWell(
+                              onTap: state.isSyncing ? null : ctrl.pingNow,
+                              borderRadius: BorderRadius.circular(8),
+                              child: Padding(
+                                padding: const EdgeInsets.all(2),
+                                child: Icon(
+                                  Icons.refresh_rounded,
+                                  size: 16,
+                                  color: state.isSyncing
+                                      ? AppTheme.textMuted
+                                      : AppTheme.textSecondary,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                         const SizedBox(height: 10),
                         Center(
@@ -569,12 +598,6 @@ class DashboardScreen extends ConsumerWidget {
     }
   }
 
-  static String _formatClockLocal(int unixMs) {
-    if (unixMs <= 0) return '--:--';
-    final dt = DateTime.fromMillisecondsSinceEpoch(unixMs);
-    return '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}';
-  }
-
   static String _formatUptimeShort(int sec) {
     final days = sec ~/ 86400;
     final hours = (sec % 86400) ~/ 3600;
@@ -727,6 +750,58 @@ class _OfflineAlertBanner extends StatelessWidget {
             ),
           ),
           const Icon(Icons.chevron_right_rounded, color: AppTheme.textSecondary),
+        ],
+      ),
+    );
+  }
+}
+
+class _SyncErrorBanner extends StatelessWidget {
+  final String message;
+  final bool isSyncing;
+  final VoidCallback onRetry;
+
+  const _SyncErrorBanner({
+    required this.message,
+    required this.isSyncing,
+    required this.onRetry,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return BentoCard(
+      onTap: isSyncing ? null : onRetry,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      tintColor: const Color(0xFF1F1610),
+      borderColor: AppTheme.warningAmber.withValues(alpha: 0.55),
+      child: Row(
+        children: [
+          const Icon(Icons.cloud_off_rounded, color: AppTheme.warningAmber, size: 18),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  isSyncing ? 'Checking server status...' : 'Sync failed (Local Cache) — tap to retry',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: AppTheme.textPrimary,
+                  ),
+                ),
+                Text(
+                  message,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 10.5, color: AppTheme.textSecondary),
+                ),
+              ],
+            ),
+          ),
+          const Icon(Icons.refresh_rounded, color: AppTheme.warningAmber, size: 18),
         ],
       ),
     );

@@ -71,6 +71,9 @@ test('worker auth, offline_buffer heartbeat, cron watchdog, and post-mortem reco
               .sort((a, b) => b.started_at - a.started_at);
             return list[0] ?? null;
           }
+          if (sql.includes('FROM incidents WHERE id = ?')) {
+            return incidents.get(args[0]) ?? null;
+          }
           return null;
         },
         async all() {
@@ -79,6 +82,25 @@ test('worker auth, offline_buffer heartbeat, cron watchdog, and post-mortem reco
               results: [...nodes.values()].filter(
                 (n) => n.status === 'ONLINE' && n.last_heartbeat_at < args[0],
               ),
+            };
+          }
+          if (sql.includes('FROM incidents WHERE node_id = ? ORDER BY started_at DESC')) {
+            return {
+              results: [...incidents.values()]
+                .filter((i) => i.node_id === args[0])
+                .sort((a, b) => b.started_at - a.started_at),
+            };
+          }
+          if (sql.includes('FROM incidents WHERE node_id = ? AND (ended_at IS NULL OR ended_at >=')) {
+            return {
+              results: [...incidents.values()].filter(
+                (i) => i.node_id === args[0] && (i.ended_at == null || i.ended_at >= args[1]),
+              ),
+            };
+          }
+          if (sql.includes('FROM telemetry_points WHERE node_id = ?')) {
+            return {
+              results: telemetry.filter((t) => t.node_id === args[0] && t.recorded_at >= args[1]).reverse(),
             };
           }
           if (sql.includes('FROM device_tokens')) return { results: [] };
@@ -129,7 +151,7 @@ test('worker auth, offline_buffer heartbeat, cron watchdog, and post-mortem reco
             }
           } else if (sql.includes("SET status = 'OFFLINE'")) {
             const n = nodes.get(args[1]);
-            if (n) {
+            if (n && n.last_heartbeat_at < args[2]) {
               n.status = 'OFFLINE';
               n.active_incident_id = args[0];
             }
@@ -205,6 +227,62 @@ test('worker auth, offline_buffer heartbeat, cron watchdog, and post-mortem reco
   assert.equal(pmResp.status, 200);
   assert.equal(nodes.get('dell-01').power_off_retract_count, 257);
   assert.equal(nodes.get('dell-01').active_incident_id, null);
+
+  // 5. Fresh heartbeat brings node ONLINE, and dashboard computes live ONLINE/OFFLINE + defaults tz to GMT+7 (420)
+  await worker.fetch(
+    new Request('https://example.com/api/heartbeat', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer secret-agent', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ node_id: 'dell-01', uptime_sec: 10 }),
+    }),
+    env,
+  );
+  const dashOnline = await worker.fetch(
+    new Request('https://example.com/api/dashboard?node_id=dell-01', {
+      headers: { Authorization: 'Bearer secret-client' },
+    }),
+    env,
+  );
+  assert.equal(dashOnline.status, 200);
+  const onlineBody = await dashOnline.json();
+  assert.equal(onlineBody.node_status.status, 'ONLINE');
+  const expectedJktToday = new Date(Date.now() + 420 * 60_000).toISOString().slice(0, 10);
+  assert.equal(onlineBody.daily_stability[6].date, expectedJktToday);
+
+  // Even if D1 status row still says ONLINE, stale last_heartbeat_at (>60s) reports OFFLINE immediately.
+  nodes.get('dell-01').status = 'ONLINE';
+  nodes.get('dell-01').last_heartbeat_at = Date.now() - 90_000;
+  const dashStale = await worker.fetch(
+    new Request('https://example.com/api/dashboard?node_id=dell-01', {
+      headers: { Authorization: 'Bearer secret-client' },
+    }),
+    env,
+  );
+  const staleBody = await dashStale.json();
+  assert.equal(staleBody.node_status.status, 'OFFLINE');
+
+  // 6. Stale open incident auto-resolves after uptime_sec >= 180 if post-mortem service never ran
+  incidents.set('inc_orphan', {
+    id: 'inc_orphan',
+    node_id: 'dell-01',
+    started_at: Date.now() - 600_000,
+    suspected_cause: 'SUSPECTED_POWER_LOSS',
+    is_resolved: 0,
+  });
+  nodes.get('dell-01').status = 'OFFLINE';
+  nodes.get('dell-01').active_incident_id = 'inc_orphan';
+  nodes.get('dell-01').last_heartbeat_at = Date.now() - 600_000;
+  const recoverResp = await worker.fetch(
+    new Request('https://example.com/api/heartbeat', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer secret-agent', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ node_id: 'dell-01', uptime_sec: 200 }),
+    }),
+    env,
+  );
+  assert.equal(recoverResp.status, 200);
+  assert.equal(nodes.get('dell-01').active_incident_id, null);
+  assert.equal(incidents.get('inc_orphan').is_resolved, 1);
 });
 
 test('terminal relay enforces auth, command validation, polling, and result persistence', async () => {

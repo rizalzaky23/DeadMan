@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 
+import 'jakarta_time.dart';
 import 'models.dart';
 
 class SentinelApiClient {
@@ -14,9 +15,8 @@ class SentinelApiClient {
     required String nodeId,
   }) async {
     final normalized = baseUrl.trim().replaceAll(RegExp(r'/+$'), '');
-    final tzOffsetMin = DateTime.now().timeZoneOffset.inMinutes;
     final uri = Uri.parse(
-      '$normalized/api/dashboard?node_id=${Uri.encodeComponent(nodeId)}&tz_offset_min=$tzOffsetMin',
+      '$normalized/api/dashboard?node_id=${Uri.encodeComponent(nodeId)}&tz_offset_min=$kJakartaOffsetMinutes',
     );
     final sw = Stopwatch()..start();
 
@@ -26,7 +26,7 @@ class SentinelApiClient {
         'Authorization': 'Bearer $token',
         'Accept': 'application/json',
       },
-    ).timeout(const Duration(seconds: 5));
+    ).timeout(const Duration(seconds: 10));
 
     sw.stop();
     if (resp.statusCode != 200) {
@@ -56,7 +56,7 @@ class SentinelApiClient {
         'Authorization': 'Bearer $token',
         'Accept': 'application/json',
       },
-    ).timeout(const Duration(seconds: 5));
+    ).timeout(const Duration(seconds: 10));
 
     if (resp.statusCode != 200) {
       throw Exception('HTTP ${resp.statusCode}: failed to fetch incidents');
@@ -129,7 +129,7 @@ class SentinelApiClient {
         'Authorization': 'Bearer $token',
         'Accept': 'application/json',
       },
-    ).timeout(const Duration(seconds: 5));
+    ).timeout(const Duration(seconds: 10));
 
     if (resp.statusCode != 200) {
       throw Exception('HTTP ${resp.statusCode}: failed to read command result');

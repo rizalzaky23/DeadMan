@@ -17,8 +17,30 @@ class HomeShell extends ConsumerStatefulWidget {
   ConsumerState<HomeShell> createState() => _HomeShellState();
 }
 
-class _HomeShellState extends ConsumerState<HomeShell> {
+class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserver {
   int _tabIndex = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      final st = ref.read(sentinelProvider);
+      if (st.apiBaseUrl.isNotEmpty && st.apiToken.isNotEmpty && !st.isSyncing) {
+        ref.read(sentinelProvider.notifier).pingNow();
+      }
+    }
+  }
 
   @override
   Widget build(BuildContext context) {

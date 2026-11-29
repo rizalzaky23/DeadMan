@@ -1,6 +1,7 @@
 import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
 
+import 'jakarta_time.dart';
 import 'models.dart';
 
 // shortcut: Uses direct sqflite with PRD Section 7 SQL schema instead of Drift codegen to stay minimal.
@@ -172,19 +173,20 @@ class LocalDb {
   }
 
   List<DailyStability> _computeDailyFromIncidents(List<IncidentRecord> incidents) {
-    final now = DateTime.now();
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final nowJkt = toJakartaDateTime(nowMs);
     const labels = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
     final out = <DailyStability>[];
 
     for (var offset = 6; offset >= 0; offset--) {
-      final day = DateTime(now.year, now.month, now.day).subtract(Duration(days: offset));
-      final dayStartMs = day.millisecondsSinceEpoch;
-      final dayEndMs = day.add(const Duration(days: 1)).millisecondsSinceEpoch.clamp(0, now.millisecondsSinceEpoch);
+      final dayJkt = DateTime.utc(nowJkt.year, nowJkt.month, nowJkt.day).subtract(Duration(days: offset));
+      final dayStartMs = dayJkt.subtract(kJakartaOffset).millisecondsSinceEpoch;
+      final dayEndMs = dayJkt.add(const Duration(days: 1)).subtract(kJakartaOffset).millisecondsSinceEpoch.clamp(0, nowMs);
       final windowMs = (dayEndMs - dayStartMs).clamp(1, 86400000);
 
       var downMs = 0;
       for (final inc in incidents) {
-        final incEnd = inc.endedAt ?? now.millisecondsSinceEpoch;
+        final incEnd = inc.endedAt ?? nowMs;
         final overlapStart = inc.startedAt > dayStartMs ? inc.startedAt : dayStartMs;
         final overlapEnd = incEnd < dayEndMs ? incEnd : dayEndMs;
         if (overlapEnd > overlapStart) {
@@ -197,8 +199,8 @@ class LocalDb {
       final hrs = (windowMs - clampedDown) / 3600000.0;
 
       out.add(DailyStability(
-        day: labels[day.weekday - 1],
-        date: '${day.year}-${day.month.toString().padLeft(2, '0')}-${day.day.toString().padLeft(2, '0')}',
+        day: labels[dayJkt.weekday - 1],
+        date: '${dayJkt.year}-${dayJkt.month.toString().padLeft(2, '0')}-${dayJkt.day.toString().padLeft(2, '0')}',
         uptimePercent: double.parse(pct.toStringAsFixed(1)),
         uptimeHours: double.parse(hrs.toStringAsFixed(1)),
       ));

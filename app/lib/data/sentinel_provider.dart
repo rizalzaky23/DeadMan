@@ -147,22 +147,22 @@ class SentinelController extends Notifier<SentinelState> {
     _ticker?.cancel();
     _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
       final nowMs = DateTime.now().millisecondsSinceEpoch;
-      if (state.isOffline) {
-        final started = state.snapshot.activeIncident?.startedAt ?? state.node.lastHeartbeatAt;
-        final diffSec = ((nowMs - started) / 1000).floor().clamp(0, 9999999);
-        state = state.copyWith(liveDowntimeSec: diffSec);
-      } else {
-        if (state.watchdogCountdownSec <= 1) {
-          state = state.copyWith(watchdogCountdownSec: 15, liveDowntimeSec: 0);
-          if (state.apiBaseUrl.isNotEmpty && state.apiToken.isNotEmpty && !state.isSyncing) {
-            unawaited(pingNow());
-          }
-        } else {
-          state = state.copyWith(
-            watchdogCountdownSec: state.watchdogCountdownSec - 1,
-            liveDowntimeSec: 0,
-          );
+      final nextDowntimeSec = state.isOffline
+          ? ((nowMs - (state.snapshot.activeIncident?.startedAt ?? state.node.lastHeartbeatAt)) / 1000)
+              .floor()
+              .clamp(0, 9999999)
+          : 0;
+
+      if (state.watchdogCountdownSec <= 1) {
+        state = state.copyWith(watchdogCountdownSec: 15, liveDowntimeSec: nextDowntimeSec);
+        if (state.apiBaseUrl.isNotEmpty && state.apiToken.isNotEmpty && !state.isSyncing) {
+          unawaited(pingNow());
         }
+      } else {
+        state = state.copyWith(
+          watchdogCountdownSec: state.watchdogCountdownSec - 1,
+          liveDowntimeSec: nextDowntimeSec,
+        );
       }
     });
   }
@@ -320,16 +320,25 @@ class SentinelController extends Notifier<SentinelState> {
         sparklinePoints: res.snapshot.sparklinePoints,
         dailyStability: res.snapshot.dailyStability,
       );
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      final nextDowntimeSec = mergedSnapshot.nodeStatus.isOffline
+          ? ((nowMs - (mergedSnapshot.activeIncident?.startedAt ?? mergedSnapshot.nodeStatus.lastHeartbeatAt)) / 1000)
+              .floor()
+              .clamp(0, 9999999)
+          : 0;
       state = state.copyWith(
         snapshot: mergedSnapshot,
         isSyncing: false,
         watchdogCountdownSec: 15,
+        liveDowntimeSec: nextDowntimeSec,
         lastLatencyMs: res.latencyMs,
+        clearSyncError: true,
         usingCachedOnly: false,
       );
     } catch (e) {
       state = state.copyWith(
         isSyncing: false,
+        watchdogCountdownSec: 15,
         syncError: 'Offline cache active (${e.toString()})',
         usingCachedOnly: true,
       );

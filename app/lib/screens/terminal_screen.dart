@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../data/jakarta_time.dart';
 import '../data/sentinel_provider.dart';
 import '../theme.dart';
 
@@ -195,8 +196,7 @@ class _TerminalScreenState extends ConsumerState<TerminalScreen> {
   }
 
   static String _clockNow() {
-    final now = DateTime.now();
-    return '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
+    return formatJakartaClock(DateTime.now().millisecondsSinceEpoch);
   }
 
   @override

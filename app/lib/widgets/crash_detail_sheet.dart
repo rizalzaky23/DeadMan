@@ -1,6 +1,7 @@
 import 'dart:ui';
 import 'package:flutter/material.dart';
 
+import '../data/jakarta_time.dart';
 import '../data/models.dart';
 import '../theme.dart';
 
@@ -133,7 +134,7 @@ class _CrashDetailSheet extends StatelessWidget {
                     children: [
                       _MetaChip(
                         label: 'Started',
-                        value: _formatClock(incident.startedAt),
+                        value: formatJakartaClock(incident.startedAt, showZone: true),
                       ),
                       _MetaChip(
                         label: 'Duration',
@@ -199,13 +200,6 @@ class _CrashDetailSheet extends StatelessWidget {
         );
       },
     );
-  }
-
-  static String _formatClock(int ms) {
-    final dt = DateTime.fromMillisecondsSinceEpoch(ms);
-    final hh = dt.hour.toString().padLeft(2, '0');
-    final mm = dt.minute.toString().padLeft(2, '0');
-    return '$hh:$mm';
   }
 
   static String _formatDuration(int? sec) {

@@ -144,9 +144,9 @@ export default {
         .run();
 
       await env.DB.prepare(
-        `UPDATE node_status SET status = 'OFFLINE', active_incident_id = ? WHERE node_id = ?`,
+        `UPDATE node_status SET status = 'OFFLINE', active_incident_id = ? WHERE node_id = ? AND last_heartbeat_at < ?`,
       )
-        .bind(incidentId, node.node_id)
+        .bind(incidentId, node.node_id, staleBefore)
         .run();
 
       await notifyDevices(env, {
@@ -240,6 +240,33 @@ async function handleHeartbeat(request: Request, env: Env): Promise<Response> {
         )
         .run();
     }
+  }
+
+  // Close stale open incident if post-mortem service never ran after reboot.
+  if (existing && activeIncidentId && uptimeSec >= 180) {
+    const inc = await env.DB.prepare(
+      `SELECT started_at, suspected_cause FROM incidents WHERE id = ?`,
+    )
+      .bind(activeIncidentId)
+      .first<{ started_at: number; suspected_cause: string }>();
+    const startedAt = inc?.started_at ?? existing.last_heartbeat_at;
+    const endedAt = Math.max(startedAt, now - uptimeSec * 1000);
+    const durationSec = Math.max(0, Math.floor((endedAt - startedAt) / 1000));
+    await env.DB.prepare(
+      `UPDATE incidents
+       SET ended_at = ?, duration_sec = ?, confirmed_cause = ?,
+           evidence_logs = ?, is_resolved = 1
+       WHERE id = ?`,
+    )
+      .bind(
+        endedAt,
+        durationSec,
+        inc?.suspected_cause ?? 'SUSPECTED_POWER_LOSS',
+        JSON.stringify(['auto-resolved: node online without boot post-mortem report']),
+        activeIncidentId,
+      )
+      .run();
+    activeIncidentId = null;
   }
 
   const containersJson = Array.isArray(body.containers)
@@ -368,12 +395,24 @@ async function handlePostMortem(request: Request, env: Env): Promise<Response> {
 
 async function handleDashboard(url: URL, env: Env): Promise<Response> {
   const nodeId = url.searchParams.get('node_id') ?? 'dell-inspiron-01';
-  const tzOffsetMin = Number.parseInt(url.searchParams.get('tz_offset_min') ?? '0', 10) || 0;
+  const rawTz = url.searchParams.get('tz_offset_min');
+  const parsedTz = rawTz !== null ? Number.parseInt(rawTz, 10) : 420;
+  const tzOffsetMin = Number.isFinite(parsedTz) ? parsedTz : 420;
   const now = Date.now();
 
   const node = await env.DB.prepare(`SELECT * FROM node_status WHERE node_id = ?`)
     .bind(nodeId)
     .first<NodeStatusRow>();
+
+  const effectiveNode = node
+    ? {
+        ...node,
+        status:
+          node.last_heartbeat_at > 0 && now - node.last_heartbeat_at <= HEARTBEAT_TIMEOUT_MS
+            ? 'ONLINE'
+            : 'OFFLINE',
+      }
+    : null;
 
   const { results: recentIncidents } = await env.DB.prepare(
     `SELECT * FROM incidents WHERE node_id = ? ORDER BY started_at DESC LIMIT 10`,
@@ -394,12 +433,12 @@ async function handleDashboard(url: URL, env: Env): Promise<Response> {
     .bind(nodeId, now - ONE_HOUR_MS)
     .all<Record<string, unknown>>();
 
-  const activeIncident = node?.active_incident_id
-    ? recentIncidents.find((i) => i.id === node.active_incident_id) ?? null
+  const activeIncident = effectiveNode?.active_incident_id
+    ? recentIncidents.find((i) => i.id === effectiveNode.active_incident_id) ?? null
     : null;
 
   return jsonResponse({
-    node_status: node,
+    node_status: effectiveNode,
     active_incident: activeIncident,
     recent_incidents: recentIncidents.slice(0, 5),
     sparkline_points: sparklineDesc.reverse(),
