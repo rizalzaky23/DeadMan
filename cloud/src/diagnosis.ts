@@ -50,16 +50,35 @@ export function computeDailyStability(
     const dayEnd = Math.min(dayStart + DAY_MS, nowMs);
     const totalWindowMs = Math.max(dayEnd - dayStart, 1);
 
-    let downMs = 0;
+    // Merge overlapping incident intervals within this day so duplicate records never double-count downtime.
+    const spans: Array<[number, number]> = [];
     for (const inc of incidents) {
       const incStart = inc.started_at;
       const incEnd = inc.ended_at ?? nowMs;
       const overlapStart = Math.max(dayStart, incStart);
       const overlapEnd = Math.min(dayEnd, incEnd);
       if (overlapEnd > overlapStart) {
-        downMs += overlapEnd - overlapStart;
+        spans.push([overlapStart, overlapEnd]);
       }
     }
+    spans.sort((a, b) => a[0] - b[0]);
+
+    let downMs = 0;
+    let curStart = -1;
+    let curEnd = -1;
+    for (const [s, e] of spans) {
+      if (curStart < 0) {
+        curStart = s;
+        curEnd = e;
+      } else if (s <= curEnd) {
+        curEnd = Math.max(curEnd, e);
+      } else {
+        downMs += curEnd - curStart;
+        curStart = s;
+        curEnd = e;
+      }
+    }
+    if (curStart >= 0) downMs += curEnd - curStart;
 
     const clampedDown = Math.min(downMs, totalWindowMs);
     const uptimeRatio = (totalWindowMs - clampedDown) / totalWindowMs;

@@ -199,6 +199,9 @@ async function handleHeartbeat(request: Request, env: Env): Promise<Response> {
       ? Math.floor(body.offline_started_at)
       : null;
 
+  const staleThresholdMs = 2 * 60_000;
+  let handledOfflineBuffer = false;
+
   // If node recovered from OFFLINE without rebooting, classify as NETWORK_OR_TUNNEL_DROP.
   if (existing && existing.status === 'OFFLINE' && activeIncidentId) {
     const downtimeSec = Math.max(0, Math.floor((now - existing.last_heartbeat_at) / 1000));
@@ -229,28 +232,73 @@ async function handleHeartbeat(request: Request, env: Env): Promise<Response> {
         },
       });
       activeIncidentId = null;
+      handledOfflineBuffer = true;
     }
-  } else if (offlineStartedAt !== null) {
+  }
+
+  // Reconcile any orphaned unresolved incidents (ended_at IS NULL) while node is sending live heartbeats.
+  const { results: openIncidents } = await env.DB.prepare(
+    `SELECT id, started_at, suspected_cause FROM incidents WHERE node_id = ? AND is_resolved = 0`,
+  )
+    .bind(nodeId)
+    .all<{ id: string; started_at: number; suspected_cause: string }>();
+
+  for (const open of openIncidents) {
+    // Allow a 2-minute grace window for sentinel-postmortem.service right after a real reboot.
+    if (open.id === activeIncidentId && uptimeSec < 120 && now - open.started_at < staleThresholdMs) {
+      continue;
+    }
+    const durSec = Math.max(0, Math.floor((now - open.started_at) / 1000));
+    const isNetDrop = isNetworkDropRecovery(uptimeSec, durSec);
+    const cause = isNetDrop ? 'NETWORK_OR_TUNNEL_DROP' : open.suspected_cause;
+    const ev = isNetDrop
+      ? [`auto-reconciled: uptime_sec=${uptimeSec}s exceeded downtime=${durSec}s (no OS reboot)`]
+      : ['auto-resolved: node online without boot post-mortem report'];
+
+    await env.DB.prepare(
+      `UPDATE incidents
+       SET ended_at = ?, duration_sec = ?, confirmed_cause = ?, evidence_logs = ?, is_resolved = 1
+       WHERE id = ?`,
+    )
+      .bind(now, durSec, cause, JSON.stringify(ev), open.id)
+      .run();
+
+    if (open.id === activeIncidentId) {
+      activeIncidentId = null;
+    }
+    if (offlineStartedAt !== null && Math.abs(open.started_at - offlineStartedAt) < staleThresholdMs) {
+      handledOfflineBuffer = true;
+    }
+  }
+
+  if (offlineStartedAt !== null && !handledOfflineBuffer) {
     // Short local network drop (< 60s cron window) reported via agent offline_buffer.json (FR-AGT-03).
     const durationSec = Math.max(1, Math.floor((now - offlineStartedAt) / 1000));
     if (isNetworkDropRecovery(uptimeSec, durationSec)) {
-      const incidentId = `inc_${crypto.randomUUID().slice(0, 8)}`;
-      await env.DB.prepare(
-        `INSERT INTO incidents (id, node_id, started_at, ended_at, duration_sec, suspected_cause, confirmed_cause, evidence_logs, is_resolved)
-         VALUES (?, ?, ?, ?, ?, 'SUSPECTED_POWER_LOSS', 'NETWORK_OR_TUNNEL_DROP', ?, 1)`,
+      const dup = await env.DB.prepare(
+        `SELECT id FROM incidents WHERE node_id = ? AND ABS(started_at - ?) < ? LIMIT 1`,
       )
-        .bind(
-          incidentId,
-          nodeId,
-          offlineStartedAt,
-          now,
-          durationSec,
-          JSON.stringify([
-            `agent offline_buffer.json reconciled after ${durationSec}s network drop`,
-            `uptime_sec=${uptimeSec}s continuous without OS reboot`,
-          ]),
+        .bind(nodeId, offlineStartedAt, staleThresholdMs)
+        .first<{ id: string }>();
+      if (!dup) {
+        const incidentId = `inc_${crypto.randomUUID().slice(0, 8)}`;
+        await env.DB.prepare(
+          `INSERT INTO incidents (id, node_id, started_at, ended_at, duration_sec, suspected_cause, confirmed_cause, evidence_logs, is_resolved)
+           VALUES (?, ?, ?, ?, ?, 'SUSPECTED_POWER_LOSS', 'NETWORK_OR_TUNNEL_DROP', ?, 1)`,
         )
-        .run();
+          .bind(
+            incidentId,
+            nodeId,
+            offlineStartedAt,
+            now,
+            durationSec,
+            JSON.stringify([
+              `agent offline_buffer.json reconciled after ${durationSec}s network drop`,
+              `uptime_sec=${uptimeSec}s continuous without OS reboot`,
+            ]),
+          )
+          .run();
+      }
     }
   }
 

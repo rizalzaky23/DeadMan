@@ -46,6 +46,17 @@ test('computeDailyStability calculates 7-day uptime percentages accurately', () 
   // With UTC+7 (+420 min), 12:00 UTC is 19:00 WIB (19h elapsed).
   const wibStats = computeDailyStability([], nowMs, 420);
   assert.equal(wibStats[6].uptime_hours, 19);
+
+  // Overlapping duplicate incidents must not double-count downtime.
+  const overlapStats = computeDailyStability(
+    [
+      { started_at: todayStart, ended_at: todayStart + sixHoursMs },
+      { started_at: todayStart + 60_000, ended_at: todayStart + sixHoursMs },
+    ],
+    nowMs,
+  );
+  assert.equal(overlapStats[6].uptime_percent, 50);
+  assert.equal(overlapStats[6].uptime_hours, 6);
 });
 
 test('worker auth, offline_buffer heartbeat, cron watchdog, and post-mortem reconciliation', async () => {
